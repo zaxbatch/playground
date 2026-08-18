@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DualCore Domain | Work Hard · Play Harder</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div class="container">
+    <!-- Login Screen -->
+    <div id="loginScreen" class="glass login-container">
+      <h1 class="neon-text">DUALCORE</h1>
+      <p class="subtitle">work hard · play harder</p>
+      
+      <div class="form-group">
+        <input type="text" id="loginUsername" placeholder="username or email">
+        <input type="password" id="loginPassword" placeholder="password">
+        <button class="btn-neon" onclick="window.app.login()">ACCESS TERMINAL</button>
+        <button class="btn-neon btn-secondary" onclick="window.app.showRegister()">CREATE IDENTITY</button>
+      </div>
+    </div>
+
+    <!-- Register Screen -->
+    <div id="registerScreen" class="glass login-container" style="display: none;">
+      <h2>REGISTER</h2>
+      <div class="form-group">
+        <input type="text" id="regUsername" placeholder="username">
+        <input type="email" id="regEmail" placeholder="email">
+        <input type="password" id="regPassword" placeholder="password">
+        <button class="btn-neon" onclick="window.app.register()">ACTIVATE</button>
+        <button class="btn-neon btn-secondary" onclick="window.app.showLogin()">BACK</button>
+      </div>
+    </div>
+
+    <!-- Dashboard -->
+    <div id="dashboard" style="display: none;">
+      <div class="dashboard-header">
+        <h1 class="neon-text">DUALCORE TERMINAL</h1>
+        <div class="user-controls">
+          <span id="userBadge" class="user-badge"></span>
+          <button class="btn-neon btn-small" onclick="window.app.logout()">EXIT</button>
+        </div>
+      </div>
+
+      <!-- Stats Row -->
+      <div id="statsRow" class="glass stats-container"></div>
+
+      <!-- Tabs -->
+      <div class="tab-buttons">
+        <button class="btn-neon" onclick="window.app.showTab('work')" id="tabWorkBtn">WORK HARD</button>
+        <button class="btn-neon" onclick="window.app.showTab('play')" id="tabPlayBtn">PLAY HARDER</button>
+      </div>
+
+      <!-- WORK HARD Section -->
+      <div id="workSection">
+        <div class="glass form-container">
+          <h3>📊 CAPTURE LEAD</h3>
+          <div class="form-grid">
+            <input type="text" id="leadName" placeholder="Full Name">
+            <input type="email" id="leadEmail" placeholder="Email Address">
+            <input type="tel" id="leadPhone" placeholder="Phone Number">
+            <input type="text" id="leadInterest" placeholder="Property Interest">
+            <input type="number" id="leadBudget" placeholder="Budget (USD)">
+            <button class="btn-neon" onclick="window.app.addLead()">SAVE LEAD</button>
+          </div>
+        </div>
+        <h3>📋 YOUR LEADS</h3>
+        <div id="leadsList" class="leads-container"></div>
+      </div>
+
+      <!-- PLAY HARDER Section -->
+      <div id="playSection" style="display: none;">
+        <!-- Music Upload -->
+        <div class="two-columns">
+          <div class="glass form-container">
+            <h3>🎵 UPLOAD TRACK</h3>
+            <input type="text" id="trackTitle" placeholder="Track Title">
+            <input type="text" id="trackArtist" placeholder="Artist Name">
+            <input type="file" id="trackFile" accept="audio/*">
+            <button class="btn-neon" onclick="window.app.uploadMusic()">UPLOAD</button>
+          </div>
+          
+          <!-- Ebook Upload -->
+          <div class="glass form-container">
+            <h3>📚 ADD EBOOK</h3>
+            <input type="text" id="ebookTitle" placeholder="Book Title">
+            <input type="text" id="ebookAuthor" placeholder="Author Name">
+            <input type="file" id="ebookFile" accept=".pdf,.epub">
+            <button class="btn-neon" onclick="window.app.uploadEbook()">ADD</button>
+          </div>
+        </div>
+
+        <!-- Web Apps Upload -->
+        <div class="glass form-container">
+          <h3>🚀 UPLOAD WEB APP</h3>
+          <input type="text" id="appName" placeholder="App Name">
+          <textarea id="appDescription" placeholder="Description (optional)" rows="2"></textarea>
+          <input type="file" id="appFile" accept=".html,.htm">
+          <button class="btn-neon" onclick="window.app.uploadApp()">UPLOAD APP</button>
+        </div>
+        
+        <!-- Music Library -->
+        <div class="library-section">
+          <h3>🎧 YOUR MUSIC LIBRARY</h3>
+          <div id="musicList" class="library-grid"></div>
+        </div>
+
+        <!-- Ebook Library -->
+        <div class="library-section">
+          <h3>📖 YOUR EBOOKS</h3>
+          <div id="ebookList" class="library-grid"></div>
+        </div>
+
+        <!-- Web Apps Library -->
+        <div class="library-section">
+          <h3>💻 YOUR WEB APPS</h3>
+          <div id="appsList" class="library-grid"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/app.js"></script>
+</body>
+</html>
