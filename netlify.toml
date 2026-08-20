@@ -1,0 +1,90 @@
+# Netlify configuration for Zerric's Node Apps Playground
+# (brought to you by Z Dot LLC)
+
+[build]
+  # Static landing page at / ; the apps are served by the function below.
+  publish = "landing"
+  functions = "netlify/functions"
+
+[functions]
+  # nft (node-file-trace) follows the full require graph — including the apps
+  # pulled in via ../../server — so express/sqlite3/socket.io etc. land in the
+  # zip. It preserves real file paths (no bundling), which the apps rely on.
+  node_bundler = "nft"
+  # Static assets aren't require()d, so they must be shipped explicitly.
+  # data/uploads/media/*.db are excluded on purpose: the fs redirect maps them
+  # to /tmp + Netlify Blobs, so bundled copies would be dead weight.
+  included_files = [
+    "server.js",
+    "lib/redirect-fs.js",
+    "lib/cloudinary-upload.js",
+    "lib/storage-overlay.js",
+    "retroWave/server.js",
+    "retroWave/public/**",
+    "8trax/server.js",
+    "8trax/public/**",
+    "drop-your-app/server.js",
+    "drop-your-app/routes/**",
+    "drop-your-app/utils/**",
+    "drop-your-app/views/**",
+    "drop-your-app/public/**",
+    "trackStars/server.js",
+    "trackStars/public/**",
+    "dualCore/server.js",
+    "dualCore/config/**",
+    "dualCore/controllers/**",
+    "dualCore/middleware/**",
+    "dualCore/models/**",
+    "dualCore/routes/**",
+    "dualCore/public/**",
+    # Native sqlite3 binaries — nft can't trace these (runtime-resolved paths).
+    "dualCore/node_modules/sqlite3/build/**",
+    "drop-your-app/node_modules/sqlite3/build/**"
+  ]
+
+# Each app lives at its subfolder, served by the shared function.
+[[redirects]]
+  from = "/retroWave/*"
+  to = "/.netlify/functions/app/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/8trax/*"
+  to = "/.netlify/functions/app/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/drop-your-app/*"
+  to = "/.netlify/functions/app/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/trackStars/*"
+  to = "/.netlify/functions/app/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/dualCore/*"
+  to = "/.netlify/functions/app/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/retroWave"
+  to = "/retroWave/"
+  status = 301
+[[redirects]]
+  from = "/8trax"
+  to = "/8trax/"
+  status = 301
+[[redirects]]
+  from = "/drop-your-app"
+  to = "/drop-your-app/"
+  status = 301
+[[redirects]]
+  from = "/trackStars"
+  to = "/trackStars/"
+  status = 301
+[[redirects]]
+  from = "/dualCore"
+  to = "/dualCore/"
+  status = 301

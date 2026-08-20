@@ -1,0 +1,2183 @@
+// /retroWave
+{
+  "name": "retrowave",
+  "version": "1.0.0",
+  "description": "Local music server with sharing, messaging, and playlists",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "bcrypt": "^5.1.1",
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "express-session": "^1.17.3",
+    "multer": "^1.4.5-lts.1",
+    "uuid": "^9.0.1"
+  }
+}
+
+//server.js
+const express = require('express');
+const session = require('express-session');
+const multer = require('multer');
+const bcrypt = require('bcrypt');
+const { v4: uuidv4 } = require('uuid');
+const fs = require('fs');
+const path = require('path');
+const cors = require('cors');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// ---------- Directories ----------
+const DATA_DIR = path.join(__dirname, 'data');
+const UPLOAD_DIR = path.join(__dirname, 'uploads');
+const SINGLES_DIR = path.join(UPLOAD_DIR, 'singles');
+const ALBUMS_DIR = path.join(UPLOAD_DIR, 'albums');
+
+[ DATA_DIR, UPLOAD_DIR, SINGLES_DIR, ALBUMS_DIR ].forEach(dir => {
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+});
+
+// ---------- JSON helpers ----------
+const readJSON = (file) => {
+  try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8')); } 
+  catch { return []; }
+};
+const writeJSON = (file, data) => {
+  fs.writeFileSync(path.join(DATA_DIR, file), JSON.stringify(data, null, 2));
+};
+
+const getUsers = () => readJSON('users.json');
+const setUsers = (u) => writeJSON('users.json', u);
+const getSongs = () => readJSON('songs.json');
+const setSongs = (s) => writeJSON('songs.json', s);
+const getPlaylists = () => readJSON('playlists.json');
+const setPlaylists = (p) => writeJSON('playlists.json', p);
+const getMessages = () => readJSON('messages.json');
+const setMessages = (m) => writeJSON('messages.json', m);
+const getResetTokens = () => readJSON('resetTokens.json');
+const setResetTokens = (t) => writeJSON('resetTokens.json', t);
+
+const findUser = (id) => getUsers().find(u => u.id === id);
+const findUserByUsername = (username) => getUsers().find(u => u.username.toLowerCase() === username.toLowerCase());
+const findSong = (id) => getSongs().find(s => s.id === id);
+const findPlaylist = (id) => getPlaylists().find(p => p.id === id);
+const getPlaylistsForUser = (userId) => {
+  const all = getPlaylists();
+  return all.filter(p => p.createdBy === userId || (p.sharedWith && p.sharedWith.includes(userId)));
+};
+
+// ---------- Middleware ----------
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.use(cors({
+  origin: 'http://localhost:3000',
+  credentials: true
+}));
+app.use(session({
+  secret: 'retrowave-secret-key-change-this',
+  resave: false,
+  saveUninitialized: false,
+  cookie: { maxAge: 24 * 60 * 60 * 1000 }
+}));
+
+const requireAuth = (req, res, next) => {
+  if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+  next();
+};
+
+// ---------- File upload ----------
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const type = req.body.type || 'singles';
+    const dest = type === 'album' ? ALBUMS_DIR : SINGLES_DIR;
+    cb(null, dest);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    const name = path.basename(file.originalname, ext);
+    cb(null, `${Date.now()}-${name}${ext}`);
+  }
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 100 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowed = ['audio/mpeg', 'audio/wav', 'audio/flac', 'audio/ogg', 'audio/aac', 'audio/m4a'];
+    cb(null, allowed.includes(file.mimetype));
+  }
+});
+
+// ---------- Auth ----------
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const { username, password, email } = req.body;
+    if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
+    const users = getUsers();
+    if (users.find(u => u.username.toLowerCase() === username.toLowerCase())) {
+      return res.status(400).json({ error: 'Username already exists' });
+    }
+    if (email && users.find(u => u.email && u.email.toLowerCase() === email.toLowerCase())) {
+      return res.status(400).json({ error: 'Email already registered' });
+    }
+    const hashed = await bcrypt.hash(password, 10);
+    const user = {
+      id: uuidv4(),
+      username,
+      password: hashed,
+      email: email || '',
+      createdAt: new Date().toISOString()
+    };
+    users.push(user);
+    setUsers(users);
+    req.session.userId = user.id;
+    res.json({ success: true, user: { id: user.id, username: user.username, email: user.email } });
+  } catch (e) {
+    console.error('Register error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { username, password } = req.body;
+    const user = findUserByUsername(username);
+    if (!user) return res.status(401).json({ error: 'Invalid credentials' });
+    const valid = await bcrypt.compare(password, user.password);
+    if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
+    req.session.userId = user.id;
+    res.json({ success: true, user: { id: user.id, username: user.username, email: user.email } });
+  } catch (e) {
+    console.error('Login error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  req.session.destroy();
+  res.json({ success: true });
+});
+
+app.post('/api/auth/reset-request', async (req, res) => {
+  try {
+    const { email } = req.body;
+    const users = getUsers();
+    const user = users.find(u => u.email && u.email.toLowerCase() === email.toLowerCase());
+    if (!user) return res.status(404).json({ error: 'Email not found' });
+    const token = uuidv4();
+    const tokens = getResetTokens();
+    tokens.push({ token, userId: user.id, expires: Date.now() + 3600000 });
+    setResetTokens(tokens);
+    res.json({ success: true, token });
+  } catch (e) {
+    console.error('Reset request error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const { token, newPassword } = req.body;
+    const tokens = getResetTokens();
+    const entry = tokens.find(t => t.token === token && t.expires > Date.now());
+    if (!entry) return res.status(400).json({ error: 'Invalid or expired token' });
+    const users = getUsers();
+    const user = users.find(u => u.id === entry.userId);
+    if (!user) return res.status(400).json({ error: 'User not found' });
+    user.password = await bcrypt.hash(newPassword, 10);
+    setUsers(users);
+    setResetTokens(tokens.filter(t => t.token !== token));
+    res.json({ success: true });
+  } catch (e) {
+    console.error('Reset password error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------- Me (get current user) ----------
+app.get('/api/me', (req, res) => {
+  if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+  const user = findUser(req.session.userId);
+  if (!user) return res.status(401).json({ error: 'User not found' });
+  res.json({ id: user.id, username: user.username, email: user.email, createdAt: user.createdAt });
+});
+
+// ---------- Users ----------
+app.get('/api/users', requireAuth, (req, res) => {
+  const users = getUsers().map(u => ({ id: u.id, username: u.username, email: u.email, createdAt: u.createdAt }));
+  res.json(users);
+});
+
+app.get('/api/users/:id', requireAuth, (req, res) => {
+  const user = findUser(req.params.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  res.json({ id: user.id, username: user.username, email: user.email, createdAt: user.createdAt });
+});
+
+// ---------- Songs ----------
+app.post('/api/songs', requireAuth, upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+    const { title, artist, album, genre, year } = req.body;
+    const song = {
+      id: uuidv4(),
+      title: title || path.basename(req.file.originalname, path.extname(req.file.originalname)),
+      artist: artist || 'Unknown Artist',
+      album: album || 'Unknown Album',
+      genre: genre || 'Unknown',
+      year: year || '',
+      filename: req.file.filename,
+      path: req.file.path,
+      type: req.body.type || 'single',
+      uploadedBy: req.session.userId,
+      uploadedAt: new Date().toISOString()
+    };
+    const songs = getSongs();
+    songs.push(song);
+    setSongs(songs);
+    res.json({ success: true, song });
+  } catch (e) {
+    console.error('Upload single error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.post('/api/songs/album', requireAuth, upload.array('files', 20), async (req, res) => {
+  try {
+    if (!req.files || req.files.length === 0) return res.status(400).json({ error: 'No files uploaded' });
+    const { album: albumName, artist } = req.body;
+    const songs = getSongs();
+    const newSongs = req.files.map(file => {
+      const song = {
+        id: uuidv4(),
+        title: path.basename(file.originalname, path.extname(file.originalname)),
+        artist: artist || 'Unknown Artist',
+        album: albumName || 'Unknown Album',
+        genre: req.body.genre || 'Unknown',
+        year: req.body.year || '',
+        filename: file.filename,
+        path: file.path,
+        type: 'album',
+        uploadedBy: req.session.userId,
+        uploadedAt: new Date().toISOString()
+      };
+      songs.push(song);
+      return song;
+    });
+    setSongs(songs);
+
+    // Auto-create playlist for album
+    if (newSongs.length > 0) {
+      const playlistName = albumName || 'Album ' + new Date().toISOString().slice(0, 10);
+      const pl = {
+        id: uuidv4(),
+        name: `📀 ${playlistName}`,
+        songIds: newSongs.map(s => s.id),
+        createdBy: req.session.userId,
+        sharedWith: [],
+        shared: false,
+        shareToken: null,
+        createdAt: new Date().toISOString()
+      };
+      const pls = getPlaylists();
+      pls.push(pl);
+      setPlaylists(pls);
+    }
+
+    res.json({ success: true, songs: newSongs });
+  } catch (e) {
+    console.error('Upload album error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.get('/api/songs', requireAuth, (req, res) => {
+  const songs = getSongs().map(s => {
+    const uploader = findUser(s.uploadedBy);
+    return { ...s, uploader: uploader ? { id: uploader.id, username: uploader.username } : null };
+  });
+  res.json(songs);
+});
+
+app.delete('/api/songs/:id', requireAuth, (req, res) => {
+  try {
+    const songs = getSongs();
+    const idx = songs.findIndex(s => s.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Song not found' });
+    const song = songs[idx];
+    if (song.uploadedBy !== req.session.userId) return res.status(403).json({ error: 'Not your song' });
+    try { fs.unlinkSync(song.path); } catch(e) {}
+    songs.splice(idx, 1);
+    setSongs(songs);
+    const pls = getPlaylists();
+    pls.forEach(p => { p.songIds = p.songIds.filter(id => id !== song.id); });
+    setPlaylists(pls);
+    res.json({ success: true });
+  } catch (e) {
+    console.error('Delete song error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.get('/api/songs/:id/stream', (req, res) => {
+  const song = findSong(req.params.id);
+  if (!song) return res.status(404).json({ error: 'Song not found' });
+  if (!fs.existsSync(song.path)) return res.status(404).json({ error: 'File missing' });
+  res.sendFile(path.resolve(song.path));
+});
+
+// ---------- Playlists ----------
+app.get('/api/playlists', requireAuth, (req, res) => {
+  const pls = getPlaylistsForUser(req.session.userId);
+  res.json(pls);
+});
+
+app.post('/api/playlists', requireAuth, (req, res) => {
+  try {
+    const { name } = req.body;
+    if (!name) return res.status(400).json({ error: 'Name required' });
+    const pl = {
+      id: uuidv4(),
+      name,
+      songIds: [],
+      createdBy: req.session.userId,
+      sharedWith: [],
+      shared: false,
+      shareToken: null,
+      createdAt: new Date().toISOString()
+    };
+    const pls = getPlaylists();
+    pls.push(pl);
+    setPlaylists(pls);
+    res.json({ success: true, playlist: pl });
+  } catch (e) {
+    console.error('Create playlist error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.delete('/api/playlists/:id', requireAuth, (req, res) => {
+  try {
+    const pls = getPlaylists();
+    const idx = pls.findIndex(p => p.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Playlist not found' });
+    if (pls[idx].createdBy !== req.session.userId) return res.status(403).json({ error: 'Not your playlist' });
+    pls.splice(idx, 1);
+    setPlaylists(pls);
+    res.json({ success: true });
+  } catch (e) {
+    console.error('Delete playlist error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.get('/api/playlists/:id', requireAuth, (req, res) => {
+  const pl = findPlaylist(req.params.id);
+  if (!pl) return res.status(404).json({ error: 'Playlist not found' });
+  if (pl.createdBy !== req.session.userId && !pl.sharedWith.includes(req.session.userId)) {
+    return res.status(403).json({ error: 'Access denied' });
+  }
+  const songs = pl.songIds.map(id => findSong(id)).filter(Boolean);
+  res.json({ ...pl, songs });
+});
+
+app.post('/api/playlists/:id/songs', requireAuth, (req, res) => {
+  try {
+    const { songId } = req.body;
+    const pl = findPlaylist(req.params.id);
+    if (!pl) return res.status(404).json({ error: 'Playlist not found' });
+    if (pl.createdBy !== req.session.userId) return res.status(403).json({ error: 'Not your playlist' });
+    if (pl.songIds.includes(songId)) return res.status(400).json({ error: 'Song already in playlist' });
+    pl.songIds.push(songId);
+    setPlaylists(getPlaylists());
+    res.json({ success: true });
+  } catch (e) {
+    console.error('Add song to playlist error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.delete('/api/playlists/:id/songs/:songId', requireAuth, (req, res) => {
+  try {
+    const pl = findPlaylist(req.params.id);
+    if (!pl) return res.status(404).json({ error: 'Playlist not found' });
+    if (pl.createdBy !== req.session.userId) return res.status(403).json({ error: 'Not your playlist' });
+    pl.songIds = pl.songIds.filter(id => id !== req.params.songId);
+    setPlaylists(getPlaylists());
+    res.json({ success: true });
+  } catch (e) {
+    console.error('Remove song from playlist error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.post('/api/playlists/:id/share', requireAuth, (req, res) => {
+  try {
+    const { username } = req.body;
+    const pl = findPlaylist(req.params.id);
+    if (!pl) return res.status(404).json({ error: 'Playlist not found' });
+    if (pl.createdBy !== req.session.userId) return res.status(403).json({ error: 'Not your playlist' });
+    const user = findUserByUsername(username);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (!pl.sharedWith.includes(user.id)) {
+      pl.sharedWith.push(user.id);
+      pl.shared = true;
+      setPlaylists(getPlaylists());
+    }
+    res.json({ success: true });
+  } catch (e) {
+    console.error('Share playlist error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.delete('/api/playlists/:id/share/:userId', requireAuth, (req, res) => {
+  try {
+    const pl = findPlaylist(req.params.id);
+    if (!pl) return res.status(404).json({ error: 'Playlist not found' });
+    if (pl.createdBy !== req.session.userId) return res.status(403).json({ error: 'Not your playlist' });
+    pl.sharedWith = pl.sharedWith.filter(id => id !== req.params.userId);
+    if (pl.sharedWith.length === 0) pl.shared = false;
+    setPlaylists(getPlaylists());
+    res.json({ success: true });
+  } catch (e) {
+    console.error('Unshare playlist error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.post('/api/playlists/random', requireAuth, (req, res) => {
+  try {
+    const { mode, param } = req.body;
+    let pool = getSongs();
+    if (mode === 'genre' && param) pool = pool.filter(s => s.genre.toLowerCase().includes(param.toLowerCase()));
+    else if (mode === 'artist' && param) pool = pool.filter(s => s.artist.toLowerCase().includes(param.toLowerCase()));
+    else if (mode === 'era' && param) pool = pool.filter(s => s.year && s.year.includes(param));
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const selected = pool.slice(0, 20);
+    const pl = {
+      id: uuidv4(),
+      name: `🎲 Random ${param || 'Mix'}`,
+      songIds: selected.map(s => s.id),
+      createdBy: req.session.userId,
+      sharedWith: [],
+      shared: false,
+      shareToken: null,
+      createdAt: new Date().toISOString()
+    };
+    const pls = getPlaylists();
+    pls.push(pl);
+    setPlaylists(pls);
+    res.json({ success: true, playlist: pl });
+  } catch (e) {
+    console.error('Random playlist error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------- Messages ----------
+app.get('/api/messages', requireAuth, (req, res) => {
+  const msgs = getMessages().filter(m => m.to === req.session.userId || m.from === req.session.userId)
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+  const enriched = msgs.map(m => {
+    const from = findUser(m.from);
+    const to = findUser(m.to);
+    return { ...m, fromUser: from ? { id: from.id, username: from.username } : null,
+      toUser: to ? { id: to.id, username: to.username } : null };
+  });
+  res.json(enriched);
+});
+
+app.post('/api/messages', requireAuth, (req, res) => {
+  try {
+    const { to, subject, content } = req.body;
+    if (!to || !content) return res.status(400).json({ error: 'Recipient and content required' });
+    const recipient = findUserByUsername(to);
+    if (!recipient) return res.status(404).json({ error: 'User not found' });
+    if (recipient.id === req.session.userId) return res.status(400).json({ error: 'Cannot message yourself' });
+    const msg = {
+      id: uuidv4(),
+      from: req.session.userId,
+      to: recipient.id,
+      subject: subject || '(no subject)',
+      content,
+      timestamp: new Date().toISOString(),
+      read: false
+    };
+    const msgs = getMessages();
+    msgs.push(msg);
+    setMessages(msgs);
+    res.json({ success: true, message: msg });
+  } catch (e) {
+    console.error('Send message error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.put('/api/messages/:id/read', requireAuth, (req, res) => {
+  try {
+    const msgs = getMessages();
+    const msg = msgs.find(m => m.id === req.params.id);
+    if (!msg) return res.status(404).json({ error: 'Message not found' });
+    if (msg.to !== req.session.userId) return res.status(403).json({ error: 'Not your message' });
+    msg.read = true;
+    setMessages(msgs);
+    res.json({ success: true });
+  } catch (e) {
+    console.error('Mark read error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.delete('/api/messages/:id', requireAuth, (req, res) => {
+  try {
+    const msgs = getMessages();
+    const idx = msgs.findIndex(m => m.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Message not found' });
+    const msg = msgs[idx];
+    if (msg.from !== req.session.userId && msg.to !== req.session.userId) {
+      return res.status(403).json({ error: 'Not your message' });
+    }
+    msgs.splice(idx, 1);
+    setMessages(msgs);
+    res.json({ success: true });
+  } catch (e) {
+    console.error('Delete message error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ---------- Search ----------
+app.get('/api/search', requireAuth, (req, res) => {
+  const q = (req.query.q || '').toLowerCase().trim();
+  if (!q) return res.json({ users: [], songs: [], playlists: [] });
+  const users = getUsers().filter(u => u.username.toLowerCase().includes(q)).map(u => ({ id: u.id, username: u.username }));
+  const songs = getSongs().filter(s => s.title.toLowerCase().includes(q) || s.artist.toLowerCase().includes(q) || s.album.toLowerCase().includes(q));
+  const playlists = getPlaylistsForUser(req.session.userId).filter(p => p.name.toLowerCase().includes(q));
+  res.json({ users, songs, playlists });
+});
+
+// ---------- Serve frontend ----------
+app.use(express.static('public'));
+app.get('*', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// ---------- Start ----------
+app.listen(PORT, () => {
+  console.log(`🚀 RetroWave running on http://localhost:${PORT}`);
+  console.log(`📁 Data: ${DATA_DIR}`);
+  console.log(`📤 Uploads: ${UPLOAD_DIR}`);
+});
+
+/public/index.html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RetroWave · Music Server</title>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@300;400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="app">
+
+    <!-- LOGIN SCREEN -->
+    <div id="login-screen" class="active">
+      <div class="login-box">
+        <div class="logo">♫ RetroWave</div>
+        <div class="sub"><i>✦</i> local music server <i>✦</i></div>
+        <form id="login-form">
+          <div class="field">
+            <label><i class="fas fa-user"></i> username</label>
+            <input type="text" id="login-user" placeholder="Enter username" />
+          </div>
+          <div class="field">
+            <label><i class="fas fa-lock"></i> password</label>
+            <input type="password" id="login-pass" placeholder="Enter password" />
+          </div>
+          <button type="submit" class="btn-login"><i class="fas fa-arrow-right-to-bracket"></i> enter the wave</button>
+          <div class="login-error" id="login-error"></div>
+          <div class="login-success" id="login-success"></div>
+          <div class="login-links">
+            <a id="link-register"><i class="fas fa-user-plus"></i> register</a>
+            <a id="link-forgot"><i class="fas fa-key"></i> forgot password</a>
+          </div>
+        </form>
+        <div style="margin-top:1.2rem;font-size:0.65rem;color:rgba(255,255,255,0.08);letter-spacing:2px;">demo: admin / retrowave</div>
+      </div>
+    </div>
+
+    <!-- MAIN APP -->
+    <div id="main-app">
+      <!-- TOPBAR -->
+      <header class="topbar">
+        <div class="brand"><i class="fas fa-wave-square"></i> RetroWave</div>
+        <div class="search-wrap" id="global-search-wrap">
+          <i class="fas fa-search"></i>
+          <input type="text" id="global-search" placeholder="Search users, playlists, music..." />
+          <div class="search-results" id="search-results"></div>
+        </div>
+        <div class="right-group">
+          <button class="notif-btn" id="notif-btn" title="Messages">
+            <i class="fas fa-envelope"></i>
+            <span class="badge" id="msg-badge" style="display:none;">0</span>
+          </button>
+          <span class="username"><i class="fas fa-user-astronaut"></i> <span id="display-username">admin</span></span>
+          <button class="btn-logout" id="btn-logout"><i class="fas fa-sign-out-alt"></i> exit</button>
+        </div>
+      </header>
+
+      <!-- NAV -->
+      <nav class="nav-tabs" id="nav-tabs">
+        <button class="tab active" data-page="dashboard"><i class="fas fa-gauge-high"></i> Dashboard</button>
+        <button class="tab" data-page="library"><i class="fas fa-music"></i> Library</button>
+        <button class="tab" data-page="upload"><i class="fas fa-cloud-upload"></i> Upload</button>
+        <button class="tab" data-page="playlists"><i class="fas fa-list-ul"></i> Playlists</button>
+        <button class="tab" data-page="messages"><i class="fas fa-envelope"></i> Messages</button>
+        <button class="tab" data-page="users"><i class="fas fa-users"></i> Users</button>
+      </nav>
+
+      <!-- CONTENT -->
+      <div class="content-area">
+        <!-- DASHBOARD -->
+        <div class="page active" id="page-dashboard">
+          <div class="dash-grid" id="dash-stats">
+            <div class="stat-card"><div class="num" id="stat-songs">0</div><div class="label"><i class="fas fa-headphones"></i> songs</div></div>
+            <div class="stat-card"><div class="num" id="stat-playlists">0</div><div class="label"><i class="fas fa-list"></i> playlists</div></div>
+            <div class="stat-card"><div class="num" id="stat-albums">0</div><div class="label"><i class="fas fa-record-vinyl"></i> albums</div></div>
+            <div class="stat-card"><div class="num" id="stat-artists">0</div><div class="label"><i class="fas fa-microphone"></i> artists</div></div>
+            <div class="stat-card"><div class="num" id="stat-users">0</div><div class="label"><i class="fas fa-users"></i> users</div></div>
+          </div>
+          <div class="section-title"><i class="fas fa-clock-rotate-left"></i> Recent Playlists <span class="badge">latest</span></div>
+          <div class="playlist-grid" id="recent-playlists"></div>
+          <div class="section-title"><i class="fas fa-shuffle"></i> Random Playlist <span class="badge">surprise</span></div>
+          <div class="random-params" id="random-params">
+            <div class="field"><label>mode</label>
+              <select id="rand-mode">
+                <option value="totally">Totally Random</option>
+                <option value="genre">By Genre</option>
+                <option value="artist">By Artist</option>
+                <option value="era">By Era</option>
+              </select>
+            </div>
+            <div class="field" id="rand-param-field" style="display:none;"><label>parameter</label>
+              <input type="text" id="rand-param" placeholder="e.g. Rock, 80s, Queen" />
+            </div>
+            <button class="btn btn-primary" id="btn-random-playlist"><i class="fas fa-shuffle"></i> Generate</button>
+          </div>
+          <div id="random-result" style="margin-top:0.3rem;"></div>
+        </div>
+
+        <!-- LIBRARY -->
+        <div class="page" id="page-library">
+          <div class="lib-toolbar">
+            <div class="left">
+              <button class="btn btn-secondary btn-sm" id="btn-refresh-lib"><i class="fas fa-rotate"></i> Refresh</button>
+            </div>
+            <div class="right"><i class="fas fa-database"></i> <span id="lib-count">0</span> tracks</div>
+          </div>
+          <div class="song-table-wrap">
+            <table class="song-table">
+              <thead><tr><th>#</th><th>Title</th><th>Artist</th><th>Album</th><th>Uploader</th><th style="text-align:right;">Actions</th></tr></thead>
+              <tbody id="library-tbody"></tbody>
+            </table>
+          </div>
+          <div class="empty-state" id="lib-empty" style="display:none;">
+            <i class="fas fa-music"></i><p>No songs yet. Upload some music!</p>
+          </div>
+        </div>
+
+        <!-- UPLOAD -->
+        <div class="page" id="page-upload">
+          <div class="upload-area">
+            <div class="upload-box" id="drop-single">
+              <i class="fas fa-file-audio"></i>
+              <div class="title">Upload Single</div>
+              <div class="sub">MP3, WAV, FLAC · up to 100MB</div>
+              <button class="btn btn-secondary btn-sm" id="btn-single-upload"><i class="fas fa-plus"></i> Choose File</button>
+              <input type="file" id="single-file-input" accept="audio/*" />
+              <div class="upload-progress"><div class="bar" id="single-progress"></div></div>
+              <div class="upload-status" id="single-status"></div>
+            </div>
+            <div class="upload-box" id="drop-album">
+              <i class="fas fa-record-vinyl"></i>
+              <div class="title">Upload Album</div>
+              <div class="sub">Select multiple files (auto‑creates playlist)</div>
+              <button class="btn btn-secondary btn-sm" id="btn-album-upload"><i class="fas fa-plus"></i> Choose Files</button>
+              <input type="file" id="album-file-input" accept="audio/*" multiple />
+              <div class="upload-progress"><div class="bar" id="album-progress"></div></div>
+              <div class="upload-status" id="album-status"></div>
+            </div>
+          </div>
+          <div style="margin-top:1.2rem;background:var(--panel-bg);border-radius:14px;padding:1rem 1.5rem;border:1px solid rgba(0,240,255,0.03);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;">
+            <span style="font-size:0.75rem;color:rgba(255,255,255,0.15);"><i class="fas fa-info-circle"></i> Files stored in <span style="color:var(--neon-cyan);">/uploads/</span> · only you can delete your uploads</span>
+            <button class="btn btn-outline btn-sm" id="btn-rescan"><i class="fas fa-arrows-rotate"></i> Rescan</button>
+          </div>
+        </div>
+
+        <!-- PLAYLISTS -->
+        <div class="page" id="page-playlists">
+          <div class="lib-toolbar">
+            <div class="left">
+              <button class="btn btn-primary btn-sm" id="btn-create-playlist"><i class="fas fa-plus"></i> New Playlist</button>
+            </div>
+            <div class="right"><i class="fas fa-list"></i> <span id="pl-count">0</span> playlists</div>
+          </div>
+          <div class="playlist-grid" id="all-playlists-grid"></div>
+          <div class="empty-state" id="pl-empty" style="display:none;">
+            <i class="fas fa-list-ul"></i><p>No playlists yet. Create one!</p>
+          </div>
+        </div>
+
+        <!-- MESSAGES -->
+        <div class="page" id="page-messages">
+          <div class="msg-compose">
+            <div class="row">
+              <input type="text" id="msg-to" placeholder="To: username" style="flex:0 0 160px;" />
+              <input type="text" id="msg-subject" placeholder="Subject (optional)" />
+            </div>
+            <div class="row">
+              <textarea id="msg-content" placeholder="Write your message..."></textarea>
+            </div>
+            <button class="btn btn-primary btn-sm" id="btn-send-msg"><i class="fas fa-paper-plane"></i> Send</button>
+            <span id="msg-send-status" style="font-size:0.75rem;color:rgba(255,255,255,0.15);margin-left:0.8rem;"></span>
+          </div>
+          <div class="section-title" style="margin-top:0.5rem;"><i class="fas fa-inbox"></i> Inbox <span class="badge" id="inbox-count">0</span></div>
+          <div class="msg-list" id="msg-list"></div>
+          <div class="empty-state" id="msg-empty" style="display:none;">
+            <i class="fas fa-envelope"></i><p>No messages yet.</p>
+          </div>
+        </div>
+
+        <!-- USERS -->
+        <div class="page" id="page-users">
+          <div class="lib-toolbar">
+            <div class="left">
+              <input type="text" id="user-search" placeholder="Search users..." style="background:rgba(0,0,0,0.4);border:1px solid rgba(0,240,255,0.04);border-radius:30px;padding:0.4rem 1.2rem;color:#fff;font-family:var(--font-body);outline:none;min-width:160px;" />
+            </div>
+            <div class="right"><i class="fas fa-users"></i> <span id="user-count">0</span> users</div>
+          </div>
+          <div class="user-grid" id="user-grid"></div>
+          <div class="empty-state" id="user-empty" style="display:none;">
+            <i class="fas fa-users"></i><p>No users found.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- PLAYER -->
+      <footer class="player-bar" id="player-bar">
+        <div class="now-playing">
+          <div class="art"><i class="fas fa-music"></i></div>
+          <div class="info">
+            <div class="track" id="now-track">No track</div>
+            <div class="artist" id="now-artist">—</div>
+          </div>
+        </div>
+        <div class="controls">
+          <button id="player-prev" title="Previous"><i class="fas fa-backward-step"></i></button>
+          <button class="play-btn" id="player-play" title="Play / Pause"><i class="fas fa-play"></i></button>
+          <button id="player-next" title="Next"><i class="fas fa-forward-step"></i></button>
+          <button id="player-shuffle" title="Shuffle" style="font-size:0.85rem;"><i class="fas fa-shuffle"></i></button>
+          <button id="player-repeat" title="Repeat" style="font-size:0.85rem;"><i class="fas fa-repeat"></i></button>
+        </div>
+        <div class="progress-wrap">
+          <span class="time" id="player-current">0:00</span>
+          <div class="track-progress" id="player-progress">
+            <div class="fill" id="player-fill"></div>
+          </div>
+          <span class="time" id="player-duration">0:00</span>
+        </div>
+        <div class="vu-meter" id="vu-meter">
+          <span class="bar"></span><span class="bar"></span><span class="bar"></span>
+          <span class="bar"></span><span class="bar"></span><span class="bar"></span>
+          <span class="bar"></span><span class="bar"></span><span class="bar"></span>
+          <span class="bar"></span><span class="bar"></span><span class="bar"></span>
+          <span class="bar"></span><span class="bar"></span><span class="bar"></span>
+          <span class="bar"></span><span class="bar"></span><span class="bar"></span>
+          <span class="bar"></span><span class="bar"></span><span class="bar"></span>
+          <span class="bar"></span><span class="bar"></span><span class="bar"></span>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- MODAL -->
+  <div class="modal-overlay" id="modal-overlay">
+    <div class="modal-box">
+      <div class="modal-title">
+        <i class="fas fa-list"></i> <span id="modal-pl-title">Playlist</span>
+        <button class="close-modal" id="modal-close"><i class="fas fa-xmark"></i></button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
+
+// public/js/app/js
+(function() {
+  'use strict';
+
+  console.log('🚀 RetroWave frontend starting...');
+
+  // ---------- API helpers ----------
+  const API = {
+    async get(url) {
+      console.log('GET', url);
+      const res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) {
+        if (res.status === 401) {
+          localStorage.removeItem('rw_username');
+          throw new Error('Unauthorized');
+        }
+        throw new Error(await res.text());
+      }
+      return res.json();
+    },
+    async post(url, data) {
+      console.log('POST', url, data);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          localStorage.removeItem('rw_username');
+          throw new Error('Unauthorized');
+        }
+        throw new Error(await res.text());
+      }
+      return res.json();
+    },
+    async put(url, data) {
+      const res = await fetch(url, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data || {}),
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          localStorage.removeItem('rw_username');
+          throw new Error('Unauthorized');
+        }
+        throw new Error(await res.text());
+      }
+      return res.json();
+    },
+    async delete(url) {
+      const res = await fetch(url, { method: 'DELETE', credentials: 'include' });
+      if (!res.ok) {
+        if (res.status === 401) {
+          localStorage.removeItem('rw_username');
+          throw new Error('Unauthorized');
+        }
+        throw new Error(await res.text());
+      }
+      return res.json();
+    },
+    async upload(url, formData) {
+      console.log('UPLOAD', url);
+      const res = await fetch(url, {
+        method: 'POST',
+        body: formData,
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          localStorage.removeItem('rw_username');
+          throw new Error('Unauthorized');
+        }
+        throw new Error(await res.text());
+      }
+      return res.json();
+    }
+  };
+
+  function formatTime(sec) {
+    if (!sec || isNaN(sec)) return '0:00';
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  // ---------- STATE ----------
+  const state = {
+    currentUser: null,
+    currentSong: null,
+    currentPlaylistId: null,
+    playerIndex: -1,
+    isPlaying: false,
+    shuffle: false,
+    repeat: false,
+    audio: null,
+    songs: [],
+    playlists: [],
+    users: [],
+    messages: [],
+  };
+
+  // ---------- DOM refs ----------
+  const $ = s => document.querySelector(s);
+  const $$ = s => document.querySelectorAll(s);
+
+  const loginScreen = $('#login-screen');
+  const mainApp = $('#main-app');
+  const loginForm = $('#login-form');
+  const loginError = $('#login-error');
+  const loginSuccess = $('#login-success');
+  const loginUser = $('#login-user');
+  const loginPass = $('#login-pass');
+  const displayUsername = $('#display-username');
+  const btnLogout = $('#btn-logout');
+  const linkRegister = $('#link-register');
+  const linkForgot = $('#link-forgot');
+
+  const tabs = $$('.tab');
+  const pages = {
+    dashboard: $('#page-dashboard'),
+    library: $('#page-library'),
+    upload: $('#page-upload'),
+    playlists: $('#page-playlists'),
+    messages: $('#page-messages'),
+    users: $('#page-users'),
+  };
+
+  const statSongs = $('#stat-songs');
+  const statPlaylists = $('#stat-playlists');
+  const statAlbums = $('#stat-albums');
+  const statArtists = $('#stat-artists');
+  const statUsers = $('#stat-users');
+  const recentPlaylists = $('#recent-playlists');
+  const allPlaylistsGrid = $('#all-playlists-grid');
+  const plEmpty = $('#pl-empty');
+  const plCount = $('#pl-count');
+
+  const libraryTbody = $('#library-tbody');
+  const libEmpty = $('#lib-empty');
+  const libCount = $('#lib-count');
+
+  const singleFileInput = $('#single-file-input');
+  const albumFileInput = $('#album-file-input');
+  const singleProgress = $('#single-progress');
+  const albumProgress = $('#album-progress');
+  const singleStatus = $('#single-status');
+  const albumStatus = $('#album-status');
+  const dropSingle = $('#drop-single');
+  const dropAlbum = $('#drop-album');
+
+  const btnRandomPlaylist = $('#btn-random-playlist');
+  const randMode = $('#rand-mode');
+  const randParam = $('#rand-param');
+  const randParamField = $('#rand-param-field');
+  const randomResult = $('#random-result');
+
+  const nowTrack = $('#now-track');
+  const nowArtist = $('#now-artist');
+  const playerPlay = $('#player-play');
+  const playerPrev = $('#player-prev');
+  const playerNext = $('#player-next');
+  const playerShuffle = $('#player-shuffle');
+  const playerRepeat = $('#player-repeat');
+  const playerFill = $('#player-fill');
+  const playerCurrent = $('#player-current');
+  const playerDuration = $('#player-duration');
+  const playerProgress = $('#player-progress');
+  const vuBars = $$('#vu-meter .bar');
+
+  const modalOverlay = $('#modal-overlay');
+  const modalClose = $('#modal-close');
+  const modalPlTitle = $('#modal-pl-title');
+  const modalBody = $('#modal-body');
+
+  const msgList = $('#msg-list');
+  const msgEmpty = $('#msg-empty');
+  const msgTo = $('#msg-to');
+  const msgSubject = $('#msg-subject');
+  const msgContent = $('#msg-content');
+  const btnSendMsg = $('#btn-send-msg');
+  const msgSendStatus = $('#msg-send-status');
+  const msgBadge = $('#msg-badge');
+  const inboxCount = $('#inbox-count');
+
+  const userGrid = $('#user-grid');
+  const userEmpty = $('#user-empty');
+  const userCount = $('#user-count');
+  const userSearch = $('#user-search');
+
+  const globalSearchInput = $('#global-search');
+  const searchResults = $('#search-results');
+  const notifBtn = $('#notif-btn');
+
+  // ---------- Data fetching ----------
+  async function fetchSongs() {
+    const data = await API.get('/api/songs');
+    state.songs = data;
+    return data;
+  }
+  async function fetchPlaylists() {
+    const data = await API.get('/api/playlists');
+    state.playlists = data;
+    return data;
+  }
+  async function fetchUsers() {
+    const data = await API.get('/api/users');
+    state.users = data;
+    return data;
+  }
+  async function fetchMessages() {
+    const data = await API.get('/api/messages');
+    state.messages = data;
+    return data;
+  }
+
+  // ---------- RENDER ----------
+  function renderStats() {
+    const songs = state.songs;
+    const playlists = state.playlists;
+    const albums = new Set(songs.map(s => s.album)).size;
+    const artists = new Set(songs.map(s => s.artist)).size;
+    statSongs.textContent = songs.length;
+    statPlaylists.textContent = playlists.length;
+    statAlbums.textContent = albums;
+    statArtists.textContent = artists;
+    statUsers.textContent = state.users.length;
+    plCount.textContent = playlists.length;
+    libCount.textContent = songs.length;
+    userCount.textContent = state.users.length;
+    const unread = state.messages.filter(m => m.to === state.currentUser?.id && !m.read).length;
+    if (unread > 0) { msgBadge.style.display = 'inline';
+      msgBadge.textContent = unread; } else { msgBadge.style.display = 'none'; }
+    inboxCount.textContent = unread;
+  }
+
+  function renderPlaylists() {
+    const pls = state.playlists;
+    const recent = pls.slice(0, 6);
+    recentPlaylists.innerHTML = recent.map(pl =>
+      `<div class="playlist-card" data-plid="${pl.id}">
+        <div class="name"><i class="fas fa-list"></i> ${pl.name}</div>
+        <div class="meta"><span>${pl.songIds.length}</span> tracks · ${pl.shared ? '🔗 shared' : ''}</div>
+      </div>`
+    ).join('') || `<div class="empty-state"><p>No playlists yet</p></div>`;
+
+    allPlaylistsGrid.innerHTML = pls.map(pl => {
+      const isOwner = pl.createdBy === state.currentUser?.id;
+      return `<div class="playlist-card" data-plid="${pl.id}">
+        <div class="name"><i class="fas fa-list"></i> ${pl.name}</div>
+        <div class="meta"><span>${pl.songIds.length}</span> tracks · ${pl.shared ? '🌐 shared' : 'private'} 
+          ${isOwner ? `<button class="btn btn-danger btn-xs" style="float:right;" data-pl-del="${pl.id}"><i class="fas fa-trash"></i></button>` : ''}
+          ${!isOwner && pl.shared ? `<span style="font-size:0.55rem;color:var(--neon-cyan);">shared</span>` : ''}
+        </div>
+      </div>`;
+    }).join('') || '';
+    plEmpty.style.display = pls.length === 0 ? 'block' : 'none';
+
+    document.querySelectorAll('.playlist-card[data-plid]').forEach(el => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-pl-del]')) return;
+        openPlaylistModal(el.dataset.plid);
+      });
+    });
+    document.querySelectorAll('[data-pl-del]').forEach(el => {
+      el.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = el.dataset.plDel;
+        if (confirm('Delete this playlist?')) {
+          await API.delete(`/api/playlists/${id}`);
+          await refreshAll();
+        }
+      });
+    });
+  }
+
+  function renderLibrary() {
+    const songs = state.songs;
+    const user = state.currentUser;
+    if (songs.length === 0) {
+      libraryTbody.innerHTML = '';
+      libEmpty.style.display = 'block';
+      return;
+    }
+    libEmpty.style.display = 'none';
+    libraryTbody.innerHTML = songs.map((s, i) => {
+      const isOwner = s.uploadedBy === user.id;
+      const uploader = state.users.find(u => u.id === s.uploadedBy);
+      return `<tr>
+        <td>${i+1}</td>
+        <td class="song-title">${s.title}</td>
+        <td class="song-artist">${s.artist}</td>
+        <td style="color:rgba(255,255,255,0.25);">${s.album}</td>
+        <td><span class="uploader-tag">${uploader ? uploader.username : 'unknown'}</span></td>
+        <td style="text-align:right;">
+          <div class="song-actions">
+            <button title="Play" data-play="${s.id}"><i class="fas fa-play"></i></button>
+            <button title="Add to playlist" data-addpl="${s.id}"><i class="fas fa-plus-circle"></i></button>
+            ${isOwner ? `<button class="del" title="Delete" data-del="${s.id}"><i class="fas fa-trash"></i></button>` : ''}
+            <button title="Share" data-share-song="${s.id}"><i class="fas fa-share"></i></button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+
+    libraryTbody.querySelectorAll('[data-play]').forEach(el => {
+      el.addEventListener('click', () => playSong(el.dataset.play));
+    });
+    libraryTbody.querySelectorAll('[data-del]').forEach(el => {
+      el.addEventListener('click', async () => {
+        if (confirm('Delete this song?')) {
+          await API.delete(`/api/songs/${el.dataset.del}`);
+          await refreshAll();
+        }
+      });
+    });
+    libraryTbody.querySelectorAll('[data-addpl]').forEach(el => {
+      el.addEventListener('click', () => {
+        showAddToPlaylistModal(el.dataset.addpl);
+      });
+    });
+    libraryTbody.querySelectorAll('[data-share-song]').forEach(el => {
+      el.addEventListener('click', () => {
+        const songId = el.dataset.shareSong;
+        const song = state.songs.find(s => s.id === songId);
+        if (!song) return;
+        const username = prompt('Share "' + song.title + '" with which user? (enter username)');
+        if (username && username.trim()) {
+          (async () => {
+            try {
+              const pl = await API.post('/api/playlists', { name: '🔗 Shared: ' + song.title });
+              await API.post(`/api/playlists/${pl.playlist.id}/songs`, { songId });
+              await API.post(`/api/playlists/${pl.playlist.id}/share`, { username: username.trim() });
+              await refreshAll();
+              alert('Shared with ' + username.trim());
+            } catch (e) {
+              alert('Error: ' + e.message);
+            }
+          })();
+        }
+      });
+    });
+  }
+
+  function renderUsers() {
+    const users = state.users;
+    const q = userSearch.value.toLowerCase().trim();
+    const filtered = q ? users.filter(u => u.username.toLowerCase().includes(q)) : users;
+    const current = state.currentUser;
+    userGrid.innerHTML = filtered.filter(u => u.id !== current.id).map(u =>
+      `<div class="user-card">
+        <div class="avatar"><i class="fas fa-user-astronaut"></i></div>
+        <div class="uname">${u.username}</div>
+        <div class="joined">joined ${new Date(u.createdAt).toLocaleDateString()}</div>
+        <div class="actions">
+          <button class="btn btn-secondary btn-xs" data-msg-user="${u.username}"><i class="fas fa-envelope"></i> msg</button>
+          <button class="btn btn-outline btn-xs" data-view-user="${u.id}"><i class="fas fa-eye"></i> view</button>
+        </div>
+      </div>`
+    ).join('') || '<div class="empty-state"><p>No users found</p></div>';
+    userEmpty.style.display = filtered.length === 0 ? 'block' : 'none';
+
+    document.querySelectorAll('[data-msg-user]').forEach(el => {
+      el.addEventListener('click', () => {
+        msgTo.value = el.dataset.msgUser;
+        document.querySelector('.tab[data-page="messages"]').click();
+        msgContent.focus();
+      });
+    });
+    document.querySelectorAll('[data-view-user]').forEach(el => {
+      el.addEventListener('click', async () => {
+        const u = await API.get(`/api/users/${el.dataset.viewUser}`);
+        alert('👤 ' + u.username + '\n📧 ' + (u.email || 'no email') + '\n📅 joined ' + new Date(u.createdAt)
+          .toLocaleDateString());
+      });
+    });
+  }
+
+  function renderMessages() {
+    const user = state.currentUser;
+    const msgs = state.messages;
+    if (msgs.length === 0) {
+      msgList.innerHTML = '';
+      msgEmpty.style.display = 'block';
+      return;
+    }
+    msgEmpty.style.display = 'none';
+    msgList.innerHTML = msgs.map(m => {
+      const from = state.users.find(u => u.id === m.from);
+      const isFromMe = m.from === user.id;
+      const isUnread = m.to === user.id && !m.read;
+      return `<div class="msg-item ${isUnread ? 'unread' : ''}" data-msgid="${m.id}">
+        <div class="msg-header">
+          <span class="from">${isFromMe ? '➤ You' : (from ? from.username : 'unknown')}</span>
+          <span>${new Date(m.timestamp).toLocaleString()}</span>
+        </div>
+        <div class="msg-body">
+          <strong style="color:rgba(255,255,255,0.3);font-size:0.8rem;">${m.subject}</strong>
+          <div style="margin-top:0.2rem;">${m.content}</div>
+          <div style="margin-top:0.3rem;display:flex;gap:0.4rem;">
+            ${m.to === user.id && !m.read ? `<button class="btn btn-secondary btn-xs" data-mark-read="${m.id}"><i class="fas fa-check"></i> mark read</button>` : ''}
+            <button class="btn btn-danger btn-xs" data-del-msg="${m.id}"><i class="fas fa-trash"></i> delete</button>
+            ${m.from === user.id ? `<span style="font-size:0.55rem;color:rgba(255,255,255,0.08);">sent</span>` : ''}
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+
+    document.querySelectorAll('[data-mark-read]').forEach(el => {
+      el.addEventListener('click', async () => {
+        await API.put(`/api/messages/${el.dataset.markRead}/read`);
+        await refreshAll();
+      });
+    });
+    document.querySelectorAll('[data-del-msg]').forEach(el => {
+      el.addEventListener('click', async () => {
+        if (confirm('Delete this message?')) {
+          await API.delete(`/api/messages/${el.dataset.delMsg}`);
+          await refreshAll();
+        }
+      });
+    });
+  }
+
+  async function refreshAll() {
+    console.log('🔄 Refreshing data...');
+    await Promise.all([fetchSongs(), fetchPlaylists(), fetchUsers(), fetchMessages()]);
+    renderAll();
+  }
+
+  function renderAll() {
+    renderStats();
+    renderPlaylists();
+    renderLibrary();
+    renderUsers();
+    renderMessages();
+    if (state.currentSong) {
+      nowTrack.textContent = state.currentSong.title;
+      nowArtist.textContent = state.currentSong.artist;
+    }
+    playerShuffle.style.color = state.shuffle ? 'var(--neon-cyan)' : 'rgba(255,255,255,0.2)';
+    playerRepeat.style.color = state.repeat ? 'var(--neon-cyan)' : 'rgba(255,255,255,0.2)';
+  }
+
+  // ---------- MODALS ----------
+  async function openPlaylistModal(plId) {
+    const data = await API.get(`/api/playlists/${plId}`);
+    const pl = data;
+    const songs = pl.songs || [];
+    const user = state.currentUser;
+    const isOwner = pl.createdBy === user.id;
+
+    modalPlTitle.textContent = '🎵 ' + pl.name;
+    modalBody.innerHTML = `
+      <div style="margin-bottom:0.8rem;display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;">
+        <span style="font-size:0.75rem;color:rgba(255,255,255,0.2);">${songs.length} tracks</span>
+        ${isOwner ? `<button class="btn btn-secondary btn-sm" id="pl-share-toggle"><i class="fas fa-share"></i> ${pl.shared ? 'Unshare' : 'Share'}</button>` : ''}
+        ${pl.shared ? `<span style="font-size:0.65rem;color:var(--neon-cyan);"><i class="fas fa-globe"></i> shared</span>` : ''}
+        ${isOwner ? `<button class="btn btn-secondary btn-sm" id="pl-share-with"><i class="fas fa-user-plus"></i> Share with user</button>` : ''}
+        ${songs.length ? `<button class="btn btn-primary btn-sm" id="pl-play-all"><i class="fas fa-play"></i> Play All</button>` : ''}
+      </div>
+      ${isOwner && pl.sharedWith && pl.sharedWith.length ? `<div class="shared-with">${pl.sharedWith.map(id => {
+        const u = state.users.find(u => u.id === id);
+        return u ? `<span class="pill">${u.username} <i data-unshare="${plId}|${id}" class="fas fa-xmark"></i></span>` : '';
+      }).join('')}</div>` : ''}
+      ${songs.map(s => `
+        <div class="pl-song">
+          <div><div class="name">${s.title}</div><div class="artist">${s.artist}</div></div>
+          <div>
+            <button class="remove-btn" data-pl-play="${s.id}" title="Play" style="color:rgba(0,240,255,0.2);"><i class="fas fa-play"></i></button>
+            ${isOwner ? `<button class="remove-btn" data-pl-remove="${plId}|${s.id}" title="Remove"><i class="fas fa-xmark"></i></button>` : ''}
+          </div>
+        </div>
+      `).join('') || '<div style="color:rgba(255,255,255,0.1);padding:1rem;">Empty playlist</div>'}
+      ${isOwner ? `
+        <div class="add-song-row">
+          <select id="modal-add-song-select">
+            ${state.songs.filter(s => !pl.songIds.includes(s.id)).map(s => `<option value="${s.id}">${s.title} - ${s.artist}</option>`).join('')}
+            ${state.songs.length === pl.songIds.length ? '<option disabled>All songs added</option>' : ''}
+          </select>
+          <button class="btn btn-secondary btn-sm" id="modal-add-song-btn"><i class="fas fa-plus"></i> Add</button>
+        </div>
+      ` : ''}
+    `;
+    modalOverlay.classList.add('active');
+
+    document.getElementById('pl-play-all')?.addEventListener('click', () => {
+      if (songs.length) { playSong(songs[0].id, plId);
+        modalOverlay.classList.remove('active'); }
+    });
+    document.querySelectorAll('[data-pl-play]').forEach(el => {
+      el.addEventListener('click', () => { playSong(el.dataset.plPlay, plId);
+        modalOverlay.classList.remove('active'); });
+    });
+    document.querySelectorAll('[data-pl-remove]').forEach(el => {
+      el.addEventListener('click', async () => {
+        const [pid, sid] = el.dataset.plRemove.split('|');
+        await API.delete(`/api/playlists/${pid}/songs/${sid}`);
+        await refreshAll();
+        openPlaylistModal(pid);
+      });
+    });
+    document.querySelectorAll('[data-unshare]').forEach(el => {
+      el.addEventListener('click', async () => {
+        const [pid, uid] = el.dataset.unshare.split('|');
+        await API.delete(`/api/playlists/${pid}/share/${uid}`);
+        await refreshAll();
+        openPlaylistModal(pid);
+      });
+    });
+    document.getElementById('pl-share-toggle')?.addEventListener('click', async () => {
+      if (pl.shared) {
+        for (const uid of pl.sharedWith) {
+          await API.delete(`/api/playlists/${plId}/share/${uid}`);
+        }
+        await refreshAll();
+        openPlaylistModal(plId);
+      } else {
+        alert('To share, use the "Share with user" button.');
+      }
+    });
+    document.getElementById('pl-share-with')?.addEventListener('click', async () => {
+      const uname = prompt('Enter username to share with:');
+      if (uname && uname.trim()) {
+        try {
+          await API.post(`/api/playlists/${plId}/share`, { username: uname.trim() });
+          await refreshAll();
+          openPlaylistModal(plId);
+        } catch (e) {
+          alert('Could not share. User may not exist.');
+        }
+      }
+    });
+    document.getElementById('modal-add-song-btn')?.addEventListener('click', async () => {
+      const sel = document.getElementById('modal-add-song-select');
+      const sid = sel.value;
+      if (sid && !pl.songIds.includes(sid)) {
+        await API.post(`/api/playlists/${plId}/songs`, { songId: sid });
+        await refreshAll();
+        openPlaylistModal(plId);
+      }
+    });
+  }
+
+  async function showAddToPlaylistModal(songId) {
+    const pls = state.playlists;
+    if (pls.length === 0) {
+      alert('No playlists. Create one first!');
+      return;
+    }
+    modalPlTitle.textContent = 'Add to Playlist';
+    modalBody.innerHTML = `
+      <p style="font-size:0.85rem;color:rgba(255,255,255,0.3);margin-bottom:0.8rem;">Add "${state.songs.find(s=>s.id===songId)?.title || 'song'}" to:</p>
+      <select id="modal-pl-select" style="width:100%;padding:0.6rem 1rem;background:rgba(0,0,0,0.4);border:1px solid rgba(0,240,255,0.06);border-radius:10px;color:#fff;font-family:var(--font-body);">
+        ${pls.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}
+      </select>
+      <button class="btn btn-primary btn-sm" id="modal-pl-add-btn" style="margin-top:0.8rem;width:100%;">Add</button>
+    `;
+    modalOverlay.classList.add('active');
+    document.getElementById('modal-pl-add-btn').addEventListener('click', async () => {
+      const plId = document.getElementById('modal-pl-select').value;
+      try {
+        await API.post(`/api/playlists/${plId}/songs`, { songId });
+        modalOverlay.classList.remove('active');
+        await refreshAll();
+      } catch (e) {
+        alert('Song already in playlist');
+      }
+    });
+  }
+
+  // ---------- PLAYER ----------
+  function playSong(songId, playlistId) {
+    const song = state.songs.find(s => s.id === songId);
+    if (!song) return;
+    state.currentSong = song;
+    state.currentPlaylistId = playlistId || null;
+    nowTrack.textContent = song.title;
+    nowArtist.textContent = song.artist;
+
+    let ids = [];
+    if (playlistId) {
+      const pl = state.playlists.find(p => p.id === playlistId);
+      if (pl) ids = pl.songIds;
+    }
+    if (!ids.length) ids = state.songs.map(s => s.id);
+    state.playerIndex = ids.indexOf(songId);
+
+    if (state.audio) {
+      state.audio.pause();
+      state.audio = null;
+    }
+    const audio = new Audio(`/api/songs/${songId}/stream`);
+    audio.addEventListener('timeupdate', () => {
+      const pct = audio.currentTime / audio.duration;
+      playerFill.style.width = (pct * 100) + '%';
+      playerCurrent.textContent = formatTime(audio.currentTime);
+      updateVU();
+    });
+    audio.addEventListener('ended', () => {
+      state.isPlaying = false;
+      playerPlay.innerHTML = '<i class="fas fa-play"></i>';
+      onPlayerEnded();
+    });
+    audio.addEventListener('loadedmetadata', () => {
+      playerDuration.textContent = formatTime(audio.duration);
+    });
+    audio.play();
+    state.audio = audio;
+    state.isPlaying = true;
+    playerPlay.innerHTML = '<i class="fas fa-pause"></i>';
+    renderAll();
+  }
+
+  function togglePlay() {
+    if (!state.currentSong) {
+      const songs = state.songs;
+      if (songs.length) playSong(songs[0].id);
+      return;
+    }
+    if (state.isPlaying) {
+      state.audio.pause();
+      state.isPlaying = false;
+      playerPlay.innerHTML = '<i class="fas fa-play"></i>';
+    } else {
+      state.audio.play();
+      state.isPlaying = true;
+      playerPlay.innerHTML = '<i class="fas fa-pause"></i>';
+    }
+  }
+
+  function onPlayerEnded() {
+    if (state.repeat && state.currentSong) {
+      playSong(state.currentSong.id, state.currentPlaylistId);
+    } else {
+      nextTrack();
+    }
+  }
+
+  function nextTrack() {
+    if (!state.currentSong) return;
+    let ids = [];
+    if (state.currentPlaylistId) {
+      const pl = state.playlists.find(p => p.id === state.currentPlaylistId);
+      if (pl) ids = pl.songIds;
+    }
+    if (!ids.length) ids = state.songs.map(s => s.id);
+    if (ids.length === 0) return;
+    let idx = ids.indexOf(state.currentSong.id);
+    if (idx === -1) idx = 0;
+    if (state.shuffle) {
+      const available = ids.filter(id => id !== state.currentSong.id);
+      if (available.length === 0) return;
+      const nextId = available[Math.floor(Math.random() * available.length)];
+      playSong(nextId, state.currentPlaylistId);
+      return;
+    }
+    const nextIdx = (idx + 1) % ids.length;
+    if (nextIdx === idx) return;
+    playSong(ids[nextIdx], state.currentPlaylistId);
+  }
+
+  function prevTrack() {
+    if (!state.currentSong) return;
+    let ids = [];
+    if (state.currentPlaylistId) {
+      const pl = state.playlists.find(p => p.id === state.currentPlaylistId);
+      if (pl) ids = pl.songIds;
+    }
+    if (!ids.length) ids = state.songs.map(s => s.id);
+    if (ids.length === 0) return;
+    let idx = ids.indexOf(state.currentSong.id);
+    if (idx === -1) idx = 0;
+    const prevIdx = (idx - 1 + ids.length) % ids.length;
+    if (prevIdx === idx) return;
+    playSong(ids[prevIdx], state.currentPlaylistId);
+  }
+
+  function updateVU() {
+    const count = vuBars.length;
+    vuBars.forEach((bar, i) => {
+      const level = Math.random();
+      const height = 3 + level * 18;
+      bar.style.height = height + 'px';
+      bar.classList.toggle('active', level > 0.25);
+      bar.classList.toggle('hot', level > 0.7);
+    });
+  }
+
+  // ---------- UPLOAD ----------
+  async function uploadFile(file, type) {
+    const statusEl = type === 'single' ? singleStatus : albumStatus;
+    const progressEl = type === 'single' ? singleProgress : albumProgress;
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('type', type);
+    const name = file.name.replace(/\.[^.]+$/, '');
+    let title = name,
+      artist = 'Unknown Artist';
+    if (name.includes(' - ')) {
+      const parts = name.split(' - ');
+      if (parts.length === 2) { artist = parts[0].trim();
+        title = parts[1].trim(); }
+    }
+    formData.append('title', title);
+    formData.append('artist', artist);
+    formData.append('album', type === 'album' ? 'Album ' + new Date().toISOString().slice(0, 10) : 'Unknown Album');
+    statusEl.textContent = 'Uploading...';
+    progressEl.style.width = '30%';
+    try {
+      const result = await API.upload('/api/songs', formData);
+      progressEl.style.width = '100%';
+      statusEl.textContent = '✅ Uploaded: ' + result.song.title;
+      await refreshAll();
+      setTimeout(() => { statusEl.textContent = '';
+        progressEl.style.width = '0%'; }, 3000);
+    } catch (e) {
+      statusEl.textContent = '❌ Error: ' + e.message;
+      progressEl.style.width = '0%';
+    }
+  }
+
+  async function uploadAlbum(files) {
+    const statusEl = albumStatus;
+    const progressEl = albumProgress;
+    const formData = new FormData();
+    for (const file of files) {
+      formData.append('files', file);
+    }
+    const albumName = 'Album ' + new Date().toISOString().slice(0, 10);
+    formData.append('album', albumName);
+    statusEl.textContent = `Uploading ${files.length} tracks...`;
+    progressEl.style.width = '20%';
+    try {
+      const result = await API.upload('/api/songs/album', formData);
+      progressEl.style.width = '100%';
+      statusEl.textContent = `✅ Album uploaded (${result.songs.length} tracks) – playlist created!`;
+      await refreshAll();
+      setTimeout(() => { statusEl.textContent = '';
+        progressEl.style.width = '0%'; }, 4000);
+    } catch (e) {
+      statusEl.textContent = '❌ Error: ' + e.message;
+      progressEl.style.width = '0%';
+    }
+  }
+
+  // ---------- SEARCH ----------
+  async function doGlobalSearch(query) {
+    if (!query.trim()) { searchResults.classList.remove('active'); return; }
+    try {
+      const data = await API.get(`/api/search?q=${encodeURIComponent(query)}`);
+      const results = [];
+      data.users.forEach(u => results.push({ type: 'user', id: u.id, label: u.username, icon: 'fa-user' }));
+      data.songs.forEach(s => results.push({ type: 'song', id: s.id, label: s.title + ' · ' + s.artist,
+        icon: 'fa-music' }));
+      data.playlists.forEach(p => results.push({ type: 'playlist', id: p.id, label: p.name, icon: 'fa-list' }));
+      if (results.length === 0) {
+        searchResults.innerHTML = '<div class="result-item" style="color:rgba(255,255,255,0.2);">No results</div>';
+        searchResults.classList.add('active');
+        return;
+      }
+      searchResults.innerHTML = results.map(r =>
+        `<div class="result-item" data-type="${r.type}" data-id="${r.id}">
+          <i class="fas ${r.icon}"></i>
+          <span>${r.label}</span>
+          <span class="tag">${r.type}</span>
+        </div>`
+      ).join('');
+      searchResults.classList.add('active');
+      searchResults.querySelectorAll('.result-item').forEach(el => {
+        el.addEventListener('click', () => {
+          const type = el.dataset.type;
+          const id = el.dataset.id;
+          searchResults.classList.remove('active');
+          globalSearchInput.value = '';
+          if (type === 'song') { playSong(id); } else if (type === 'playlist') { openPlaylistModal(id); } else if (
+            type === 'user') {
+            const u = state.users.find(u => u.id === id);
+            if (u) { msgTo.value = u.username;
+              document.querySelector('.tab[data-page="messages"]').click(); }
+          }
+        });
+      });
+    } catch (e) { /* ignore */ }
+  }
+
+  // ---------- INIT ----------
+  async function initApp() {
+    console.log('🔐 Checking session via /api/me...');
+    try {
+      const user = await API.get('/api/me');
+      // Logged in
+      state.currentUser = user;
+      localStorage.setItem('rw_username', user.username);
+      console.log('✅ Logged in as', user.username);
+      loginScreen.classList.remove('active');
+      mainApp.classList.add('active');
+      if (displayUsername) {
+        displayUsername.textContent = user.username;
+      } else {
+        console.warn('displayUsername element not found');
+      }
+      await refreshAll();
+      bindEvents();
+    } catch (e) {
+      console.log('❌ Not logged in, showing login');
+      showLogin();
+    }
+  }
+
+  function showLogin() {
+    loginScreen.classList.add('active');
+    mainApp.classList.remove('active');
+    bindLoginEvents();
+  }
+
+  let _bound = false;
+
+  function bindEvents() {
+    if (_bound) return;
+    _bound = true;
+    console.log('🔗 Binding events...');
+
+    tabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        tabs.forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        const page = tab.dataset.page;
+        Object.keys(pages).forEach(key => {
+          pages[key].classList.toggle('active', key === page);
+        });
+        if (page === 'messages') renderMessages();
+        if (page === 'users') renderUsers();
+        if (page === 'library') renderLibrary();
+      });
+    });
+
+    btnLogout.addEventListener('click', async () => {
+      await API.post('/api/auth/logout', {});
+      localStorage.removeItem('rw_username');
+      state.currentUser = null;
+      if (state.audio) { state.audio.pause();
+        state.audio = null; }
+      state.isPlaying = false;
+      playerPlay.innerHTML = '<i class="fas fa-play"></i>';
+      mainApp.classList.remove('active');
+      loginScreen.classList.add('active');
+      loginError.classList.remove('show');
+      loginSuccess.classList.remove('show');
+      _bound = false;
+      bindLoginEvents();
+    });
+
+    notifBtn.addEventListener('click', () => {
+      document.querySelector('.tab[data-page="messages"]').click();
+    });
+
+    document.getElementById('btn-single-upload').addEventListener('click', () => singleFileInput.click());
+    singleFileInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (file) uploadFile(file, 'single');
+      singleFileInput.value = '';
+    });
+    document.getElementById('btn-album-upload').addEventListener('click', () => albumFileInput.click());
+    albumFileInput.addEventListener('change', (e) => {
+      const files = e.target.files;
+      if (files.length) uploadAlbum(files);
+      albumFileInput.value = '';
+    });
+
+    dropSingle.addEventListener('dragover', (e) => { e.preventDefault();
+      dropSingle.classList.add('dragover'); });
+    dropSingle.addEventListener('dragleave', () => dropSingle.classList.remove('dragover'));
+    dropSingle.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropSingle.classList.remove('dragover');
+      const file = e.dataTransfer.files[0];
+      if (file) uploadFile(file, 'single');
+    });
+    dropAlbum.addEventListener('dragover', (e) => { e.preventDefault();
+      dropAlbum.classList.add('dragover'); });
+    dropAlbum.addEventListener('dragleave', () => dropAlbum.classList.remove('dragover'));
+    dropAlbum.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropAlbum.classList.remove('dragover');
+      const files = e.dataTransfer.files;
+      if (files.length) uploadAlbum(files);
+    });
+
+    document.getElementById('btn-rescan').addEventListener('click', refreshAll);
+    document.getElementById('btn-refresh-lib').addEventListener('click', refreshAll);
+
+    playerPlay.addEventListener('click', togglePlay);
+    playerNext.addEventListener('click', nextTrack);
+    playerPrev.addEventListener('click', prevTrack);
+    playerShuffle.addEventListener('click', () => { state.shuffle = !state.shuffle;
+      renderAll(); });
+    playerRepeat.addEventListener('click', () => { state.repeat = !state.repeat;
+      renderAll(); });
+
+    playerProgress.addEventListener('click', (e) => {
+      if (!state.audio || !state.isPlaying) return;
+      const rect = playerProgress.getBoundingClientRect();
+      const pct = (e.clientX - rect.left) / rect.width;
+      state.audio.currentTime = pct * state.audio.duration;
+    });
+
+    randMode.addEventListener('change', () => {
+      randParamField.style.display = randMode.value === 'totally' ? 'none' : 'block';
+    });
+    btnRandomPlaylist.addEventListener('click', async () => {
+      const mode = randMode.value;
+      const param = randParam.value.trim();
+      if (mode !== 'totally' && !param) {
+        randomResult.innerHTML = '<span style="color:var(--neon-pink);font-size:0.8rem;">Please enter a parameter.</span>';
+        return;
+      }
+      try {
+        const data = await API.post('/api/playlists/random', { mode, param });
+        randomResult.innerHTML =
+          `<span style="color:var(--neon-cyan);font-size:0.85rem;"><i class="fas fa-check"></i> Created "${data.playlist.name}" with ${data.playlist.songIds.length} tracks. <button class="btn btn-secondary btn-xs" onclick="window._openPl('${data.playlist.id}')">View</button></span>`;
+        await refreshAll();
+      } catch (e) {
+        randomResult.innerHTML = '<span style="color:var(--neon-pink);">Error: ' + e.message + '</span>';
+      }
+    });
+    window._openPl = (id) => { openPlaylistModal(id); };
+
+    document.getElementById('btn-create-playlist').addEventListener('click', async () => {
+      const name = prompt('Playlist name:');
+      if (name) {
+        await API.post('/api/playlists', { name });
+        await refreshAll();
+        document.querySelector('.tab[data-page="playlists"]').click();
+      }
+    });
+
+    btnSendMsg.addEventListener('click', async () => {
+      const to = msgTo.value.trim();
+      const subject = msgSubject.value.trim();
+      const content = msgContent.value.trim();
+      if (!to) { msgSendStatus.textContent = '❌ Enter a recipient'; return; }
+      if (!content) { msgSendStatus.textContent = '❌ Write a message'; return; }
+      try {
+        await API.post('/api/messages', { to, subject, content });
+        msgSendStatus.textContent = '✅ Sent!';
+        msgContent.value = '';
+        msgSubject.value = '';
+        await refreshAll();
+        setTimeout(() => { msgSendStatus.textContent = ''; }, 3000);
+      } catch (e) {
+        msgSendStatus.textContent = '❌ ' + e.message;
+      }
+    });
+
+    userSearch.addEventListener('input', renderUsers);
+
+    globalSearchInput.addEventListener('input', (e) => {
+      doGlobalSearch(e.target.value);
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#global-search-wrap')) {
+        searchResults.classList.remove('active');
+      }
+    });
+
+    modalClose.addEventListener('click', () => modalOverlay.classList.remove('active'));
+    modalOverlay.addEventListener('click', (e) => {
+      if (e.target === modalOverlay) modalOverlay.classList.remove('active');
+    });
+
+    msgContent.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.ctrlKey) btnSendMsg.click();
+    });
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const token = urlParams.get('token');
+    if (token) {
+      const newPw = prompt('🔑 Reset password. Enter new password:');
+      if (newPw) {
+        (async () => {
+          try {
+            await API.post('/api/auth/reset-password', { token, newPassword: newPw });
+            alert('✅ Password reset successful!');
+            window.history.replaceState({}, document.title, window.location.pathname);
+          } catch (e) {
+            alert('❌ ' + e.message);
+          }
+        })();
+      }
+    }
+
+    refreshAll();
+  }
+
+  function bindLoginEvents() {
+    if (loginForm._bound) return;
+    loginForm._bound = true;
+    console.log('🔑 Login events bound');
+
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      console.log('🔑 Login form submitted');
+      const username = loginUser.value.trim();
+      const password = loginPass.value.trim();
+      try {
+        const data = await API.post('/api/auth/login', { username, password });
+        state.currentUser = data.user;
+        localStorage.setItem('rw_username', data.user.username);
+        loginSuccess.textContent = '✅ Welcome back!';
+        loginSuccess.classList.add('show');
+        setTimeout(async () => {
+          loginScreen.classList.remove('active');
+          mainApp.classList.add('active');
+          if (displayUsername) {
+            displayUsername.textContent = data.user.username;
+          } else {
+            console.warn('displayUsername element not found');
+          }
+          await refreshAll();
+          bindEvents();
+        }, 400);
+      } catch (err) {
+        loginError.textContent = err.message || 'Invalid credentials';
+        loginError.classList.add('show');
+        loginSuccess.classList.remove('show');
+      }
+    });
+
+    linkRegister.addEventListener('click', async () => {
+      const u = prompt('Choose a username:');
+      if (!u) return;
+      const p = prompt('Choose a password:');
+      if (!p) return;
+      const e = prompt('Email (optional):') || '';
+      try {
+        const data = await API.post('/api/auth/register', { username: u, password: p, email: e });
+        state.currentUser = data.user;
+        localStorage.setItem('rw_username', data.user.username);
+        loginSuccess.textContent = '✅ Registered! Logging in...';
+        loginSuccess.classList.add('show');
+        setTimeout(async () => {
+          loginScreen.classList.remove('active');
+          mainApp.classList.add('active');
+          if (displayUsername) {
+            displayUsername.textContent = data.user.username;
+          } else {
+            console.warn('displayUsername element not found');
+          }
+          await refreshAll();
+          bindEvents();
+        }, 500);
+      } catch (err) {
+        loginError.textContent = err.message;
+        loginError.classList.add('show');
+      }
+    });
+
+    linkForgot.addEventListener('click', async () => {
+      const email = prompt('Enter your email address:');
+      if (!email) return;
+      try {
+        const data = await API.post('/api/auth/reset-request', { email });
+        alert('📨 A reset token has been generated.\nCheck the server console for the token.\nToken: ' + data.token);
+        loginSuccess.textContent = '✅ Reset token sent to console';
+        loginSuccess.classList.add('show');
+      } catch (err) {
+        loginError.textContent = err.message;
+        loginError.classList.add('show');
+      }
+    });
+  }
+
+  // ---------- START ----------
+  document.addEventListener('DOMContentLoaded', () => {
+    initApp();
+  });
+
+})();
+
+// public/css/style.css
+/* ===== RESET & BASE ===== */
+* { margin:0; padding:0; box-sizing:border-box; }
+:root {
+  --neon-pink: #ff2d95;
+  --neon-cyan: #00f0ff;
+  --neon-purple: #b026ff;
+  --neon-yellow: #ffe600;
+  --dark-bg: #0b0a1a;
+  --panel-bg: rgba(18,16,40,0.88);
+  --font-display: 'Orbitron', monospace;
+  --font-body: 'Rajdhani', sans-serif;
+  --shadow-neon: 0 0 40px rgba(255,45,149,0.15);
+}
+html, body { height:100%; background:var(--dark-bg); color:#e0e8f0; font-family:var(--font-body); overflow:hidden; }
+body::before {
+  content:''; position:fixed; inset:0; background-image:linear-gradient(rgba(0,240,255,0.03) 1px,transparent 1px),linear-gradient(90deg,rgba(0,240,255,0.03) 1px,transparent 1px); background-size:40px 40px; pointer-events:none; z-index:0;
+}
+body::after {
+  content:''; position:fixed; inset:0; background:repeating-linear-gradient(0deg, rgba(0,0,0,0) 0px, rgba(0,0,0,0) 2px, rgba(0,0,0,0.06) 2px, rgba(0,0,0,0.06) 4px); pointer-events:none; z-index:9999;
+}
+::-webkit-scrollbar { width:5px; }
+::-webkit-scrollbar-track { background:rgba(0,0,0,0.3); }
+::-webkit-scrollbar-thumb { background:var(--neon-cyan); border-radius:10px; box-shadow:0 0 20px var(--neon-cyan); }
+#app { position:relative; z-index:1; display:flex; flex-direction:column; height:100vh; max-height:100vh; background:radial-gradient(ellipse at 50% 0%, rgba(176,38,255,0.06) 0%, transparent 70%), radial-gradient(ellipse at 80% 100%, rgba(0,240,255,0.04) 0%, transparent 50%); }
+
+/* ===== LOGIN ===== */
+#login-screen { display:none; flex-direction:column; align-items:center; justify-content:center; height:100vh; padding:2rem; text-align:center; animation:fadeIn 0.6s ease; }
+#login-screen.active { display:flex; }
+.login-box { background:var(--panel-bg); border:1px solid rgba(0,240,255,0.2); border-radius:24px; padding:3rem 3.5rem; max-width:440px; width:100%; box-shadow:var(--shadow-neon), inset 0 0 80px rgba(0,240,255,0.02); backdrop-filter:blur(12px); position:relative; overflow:hidden; }
+.login-box::before { content:''; position:absolute; top:-2px; left:-2px; right:-2px; bottom:-2px; border-radius:24px; background:linear-gradient(45deg,var(--neon-pink),var(--neon-cyan),var(--neon-purple)); z-index:-1; opacity:0.25; filter:blur(8px); animation:borderPulse 3s ease-in-out infinite; }
+@keyframes borderPulse { 0%,100%{opacity:0.2;} 50%{opacity:0.5;} }
+@keyframes fadeIn { 0%{opacity:0;transform:scale(0.97);} 100%{opacity:1;transform:scale(1);} }
+.login-box .logo { font-family:var(--font-display); font-size:2.6rem; font-weight:900; background:linear-gradient(135deg,var(--neon-cyan),var(--neon-purple)); -webkit-background-clip:text; -webkit-text-fill-color:transparent; text-shadow:0 0 60px rgba(0,240,255,0.15); letter-spacing:4px; }
+.login-box .sub { font-size:0.85rem; color:rgba(255,255,255,0.35); letter-spacing:6px; text-transform:uppercase; margin-bottom:2rem; font-weight:300; }
+.login-box .sub i { color:var(--neon-pink); margin:0 6px; }
+.login-box .field { margin-bottom:1rem; text-align:left; }
+.login-box .field label { display:block; font-size:0.75rem; text-transform:uppercase; letter-spacing:2px; color:rgba(255,255,255,0.4); margin-bottom:0.3rem; }
+.login-box .field input { width:100%; padding:0.8rem 1.2rem; background:rgba(0,0,0,0.5); border:1px solid rgba(0,240,255,0.1); border-radius:12px; color:#fff; font-size:1rem; font-family:var(--font-body); transition:all 0.3s; outline:none; }
+.login-box .field input:focus { border-color:var(--neon-cyan); box-shadow:0 0 30px rgba(0,240,255,0.06); }
+.login-box .btn-login { margin-top:0.5rem; width:100%; padding:0.9rem; background:linear-gradient(135deg,var(--neon-pink),var(--neon-purple)); border:none; border-radius:12px; color:#fff; font-family:var(--font-display); font-size:1rem; font-weight:700; letter-spacing:3px; cursor:pointer; transition:all 0.3s; text-transform:uppercase; box-shadow:0 0 40px rgba(255,45,149,0.15); }
+.login-box .btn-login:hover { transform:scale(1.02); box-shadow:0 0 60px rgba(255,45,149,0.3); }
+.login-box .btn-login:active { transform:scale(0.97); }
+.login-box .login-links { display:flex; justify-content:space-between; margin-top:1rem; font-size:0.8rem; }
+.login-box .login-links a { color:rgba(255,255,255,0.3); text-decoration:none; cursor:pointer; transition:color 0.2s; font-weight:500; letter-spacing:0.5px; }
+.login-box .login-links a:hover { color:var(--neon-cyan); }
+.login-error, .login-success { font-size:0.85rem; margin-top:0.6rem; min-height:1.4rem; opacity:0; transition:opacity 0.3s; }
+.login-error { color:var(--neon-pink); }
+.login-success { color:var(--neon-cyan); }
+.login-error.show, .login-success.show { opacity:1; }
+
+/* ===== MAIN APP ===== */
+#main-app { display:none; flex-direction:column; height:100vh; opacity:0; transition:opacity 0.5s ease; }
+#main-app.active { display:flex; opacity:1; }
+
+/* TOPBAR */
+.topbar { display:flex; align-items:center; justify-content:space-between; padding:0.5rem 1.5rem; background:rgba(11,10,26,0.9); backdrop-filter:blur(12px); border-bottom:1px solid rgba(0,240,255,0.06); flex-shrink:0; min-height:56px; z-index:10; gap:0.8rem; flex-wrap:wrap; }
+.topbar .brand { font-family:var(--font-display); font-size:1.2rem; font-weight:900; background:linear-gradient(135deg,var(--neon-cyan),var(--neon-purple)); -webkit-background-clip:text; -webkit-text-fill-color:transparent; letter-spacing:2px; display:flex; align-items:center; gap:8px; flex-shrink:0; }
+.topbar .brand i { font-size:1.3rem; color:var(--neon-pink); -webkit-text-fill-color:var(--neon-pink); }
+.topbar .search-wrap { flex:1; max-width:420px; min-width:140px; position:relative; }
+.topbar .search-wrap input { width:100%; padding:0.5rem 1rem 0.5rem 2.4rem; background:rgba(0,0,0,0.4); border:1px solid rgba(0,240,255,0.06); border-radius:30px; color:#fff; font-family:var(--font-body); font-size:0.85rem; outline:none; transition:all 0.3s; }
+.topbar .search-wrap input:focus { border-color:rgba(0,240,255,0.2); box-shadow:0 0 30px rgba(0,240,255,0.03); }
+.topbar .search-wrap input::placeholder { color:rgba(255,255,255,0.15); letter-spacing:1px; }
+.topbar .search-wrap i { position:absolute; left:12px; top:50%; transform:translateY(-50%); color:rgba(255,255,255,0.15); }
+.topbar .search-results { position:absolute; top:100%; left:0; right:0; background:var(--panel-bg); border:1px solid rgba(0,240,255,0.06); border-radius:12px; margin-top:6px; max-height:300px; overflow-y:auto; backdrop-filter:blur(20px); display:none; z-index:50; padding:0.5rem 0; }
+.topbar .search-results.active { display:block; }
+.topbar .search-results .result-item { padding:0.5rem 1.2rem; cursor:pointer; font-size:0.85rem; display:flex; align-items:center; gap:10px; transition:background 0.15s; color:rgba(255,255,255,0.7); }
+.topbar .search-results .result-item:hover { background:rgba(0,240,255,0.04); }
+.topbar .search-results .result-item .tag { font-size:0.6rem; text-transform:uppercase; letter-spacing:2px; color:rgba(255,255,255,0.15); background:rgba(255,255,255,0.04); padding:0.1rem 0.6rem; border-radius:10px; }
+.topbar .search-results .result-item i { color:var(--neon-cyan); opacity:0.4; width:18px; }
+.topbar .right-group { display:flex; align-items:center; gap:1rem; flex-shrink:0; }
+.topbar .right-group .notif-btn { background:transparent; border:none; color:rgba(255,255,255,0.3); font-size:1.1rem; cursor:pointer; position:relative; padding:4px 8px; border-radius:8px; transition:all 0.2s; }
+.topbar .right-group .notif-btn:hover { color:#fff; background:rgba(255,255,255,0.03); }
+.topbar .right-group .notif-btn .badge { position:absolute; top:-4px; right:-4px; background:var(--neon-pink); color:#fff; font-size:0.55rem; font-weight:700; padding:0.1rem 0.45rem; border-radius:10px; min-width:18px; text-align:center; font-family:var(--font-body); }
+.topbar .right-group .username { color:rgba(255,255,255,0.5); font-weight:600; font-size:0.85rem; letter-spacing:0.5px; }
+.topbar .right-group .username i { color:var(--neon-cyan); margin-right:4px; }
+.topbar .right-group .btn-logout { background:transparent; border:1px solid rgba(255,45,149,0.2); color:var(--neon-pink); padding:0.3rem 1.2rem; border-radius:20px; font-family:var(--font-body); font-weight:600; cursor:pointer; transition:all 0.3s; font-size:0.75rem; letter-spacing:1px; }
+.topbar .right-group .btn-logout:hover { background:rgba(255,45,149,0.1); box-shadow:0 0 30px rgba(255,45,149,0.08); }
+
+/* NAV */
+.nav-tabs { display:flex; gap:0.1rem; padding:0 1.5rem; background:rgba(11,10,26,0.5); border-bottom:1px solid rgba(0,240,255,0.04); flex-shrink:0; overflow-x:auto; }
+.nav-tabs .tab { padding:0.6rem 1.4rem; font-family:var(--font-body); font-weight:600; font-size:0.8rem; letter-spacing:2px; text-transform:uppercase; color:rgba(255,255,255,0.25); cursor:pointer; border-bottom:2px solid transparent; transition:all 0.3s; white-space:nowrap; background:transparent; border-top:none; border-left:none; border-right:none; }
+.nav-tabs .tab:hover { color:rgba(255,255,255,0.6); }
+.nav-tabs .tab.active { color:var(--neon-cyan); border-bottom-color:var(--neon-cyan); box-shadow:0 4px 30px rgba(0,240,255,0.04); }
+.nav-tabs .tab i { margin-right:6px; }
+
+/* CONTENT */
+.content-area { flex:1; overflow:hidden; position:relative; padding:1.2rem 1.8rem 1.8rem 1.8rem; }
+.page { display:none; height:100%; overflow-y:auto; animation:fadeSlide 0.3s ease; }
+.page.active { display:block; }
+@keyframes fadeSlide { 0%{opacity:0;transform:translateY(10px);} 100%{opacity:1;transform:translateY(0);} }
+
+/* DASHBOARD */
+.dash-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:1rem; margin-bottom:1.8rem; }
+.stat-card { background:var(--panel-bg); border:1px solid rgba(0,240,255,0.06); border-radius:14px; padding:1.2rem 1.5rem; backdrop-filter:blur(8px); }
+.stat-card .num { font-family:var(--font-display); font-size:2rem; font-weight:700; color:var(--neon-cyan); text-shadow:0 0 30px rgba(0,240,255,0.08); }
+.stat-card .label { font-size:0.7rem; text-transform:uppercase; letter-spacing:2px; color:rgba(255,255,255,0.25); margin-top:0.1rem; }
+.stat-card .label i { color:var(--neon-pink); margin-right:4px; }
+.section-title { font-family:var(--font-display); font-size:1rem; font-weight:700; letter-spacing:2px; color:rgba(255,255,255,0.6); margin-bottom:1rem; display:flex; align-items:center; gap:10px; }
+.section-title i { color:var(--neon-pink); opacity:0.7; }
+.section-title .badge { font-size:0.55rem; background:rgba(0,240,255,0.06); color:var(--neon-cyan); padding:0.1rem 0.7rem; border-radius:20px; font-weight:400; letter-spacing:1px; }
+.playlist-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:0.8rem; margin-bottom:1.5rem; }
+.playlist-card { background:var(--panel-bg); border:1px solid rgba(0,240,255,0.05); border-radius:12px; padding:1rem 1.2rem; cursor:pointer; transition:all 0.25s; backdrop-filter:blur(8px); }
+.playlist-card:hover { border-color:rgba(0,240,255,0.15); transform:translateY(-2px); box-shadow:0 8px 40px rgba(0,0,0,0.2); }
+.playlist-card .name { font-weight:700; font-size:0.95rem; color:#fff; display:flex; align-items:center; gap:6px; }
+.playlist-card .name i { color:var(--neon-purple); font-size:0.8rem; }
+.playlist-card .meta { font-size:0.7rem; color:rgba(255,255,255,0.25); margin-top:0.2rem; letter-spacing:0.5px; }
+.playlist-card .meta span { color:var(--neon-cyan); }
+.empty-state { text-align:center; padding:2.5rem 1rem; color:rgba(255,255,255,0.15); }
+.empty-state i { font-size:2.5rem; margin-bottom:0.8rem; color:rgba(255,255,255,0.04); }
+.empty-state p { font-size:0.9rem; letter-spacing:1px; }
+
+/* RANDOM */
+.random-params { display:flex; flex-wrap:wrap; gap:0.8rem; background:var(--panel-bg); border-radius:14px; padding:1.2rem 1.5rem; border:1px solid rgba(0,240,255,0.04); margin-bottom:1rem; align-items:flex-end; }
+.random-params .field { display:flex; flex-direction:column; gap:0.15rem; }
+.random-params .field label { font-size:0.6rem; text-transform:uppercase; letter-spacing:2px; color:rgba(255,255,255,0.15); }
+.random-params .field input, .random-params .field select { padding:0.35rem 0.9rem; background:rgba(0,0,0,0.4); border:1px solid rgba(0,240,255,0.04); border-radius:8px; color:#fff; font-family:var(--font-body); outline:none; min-width:100px; font-size:0.85rem; }
+.random-params .field input:focus, .random-params .field select:focus { border-color:rgba(0,240,255,0.15); }
+.random-params .btn { margin-left:auto; }
+
+/* BUTTONS */
+.btn { padding:0.45rem 1.4rem; border-radius:30px; border:none; font-family:var(--font-body); font-weight:600; font-size:0.8rem; letter-spacing:1px; cursor:pointer; transition:all 0.25s; display:inline-flex; align-items:center; gap:6px; text-transform:uppercase; }
+.btn-primary { background:linear-gradient(135deg,var(--neon-pink),var(--neon-purple)); color:#fff; box-shadow:0 0 30px rgba(255,45,149,0.08); }
+.btn-primary:hover { transform:scale(1.03); box-shadow:0 0 50px rgba(255,45,149,0.15); }
+.btn-secondary { background:rgba(0,240,255,0.05); color:var(--neon-cyan); border:1px solid rgba(0,240,255,0.08); }
+.btn-secondary:hover { background:rgba(0,240,255,0.1); }
+.btn-outline { background:transparent; color:rgba(255,255,255,0.3); border:1px solid rgba(255,255,255,0.06); }
+.btn-outline:hover { border-color:rgba(255,255,255,0.15); color:#fff; }
+.btn-danger { background:rgba(255,45,149,0.08); color:var(--neon-pink); border:1px solid rgba(255,45,149,0.08); }
+.btn-danger:hover { background:rgba(255,45,149,0.15); }
+.btn-sm { padding:0.25rem 1rem; font-size:0.7rem; }
+.btn-xs { padding:0.15rem 0.7rem; font-size:0.6rem; letter-spacing:1px; }
+
+/* LIBRARY TABLE */
+.lib-toolbar { display:flex; flex-wrap:wrap; gap:0.8rem; margin-bottom:1rem; align-items:center; justify-content:space-between; }
+.lib-toolbar .left { display:flex; gap:0.6rem; flex-wrap:wrap; }
+.lib-toolbar .right { display:flex; gap:0.6rem; align-items:center; font-size:0.75rem; color:rgba(255,255,255,0.15); }
+.song-table-wrap { background:var(--panel-bg); border-radius:14px; border:1px solid rgba(0,240,255,0.04); overflow:auto; backdrop-filter:blur(8px); max-height:calc(100vh - 380px); }
+.song-table { width:100%; border-collapse:collapse; font-size:0.85rem; }
+.song-table th { text-align:left; padding:0.7rem 1.2rem; font-weight:600; text-transform:uppercase; letter-spacing:2px; font-size:0.6rem; color:rgba(255,255,255,0.2); border-bottom:1px solid rgba(0,240,255,0.04); background:rgba(0,0,0,0.2); position:sticky; top:0; z-index:2; }
+.song-table td { padding:0.6rem 1.2rem; border-bottom:1px solid rgba(0,240,255,0.02); vertical-align:middle; }
+.song-table tr:hover td { background:rgba(0,240,255,0.01); }
+.song-table .song-title { font-weight:600; color:#fff; }
+.song-table .song-artist { color:rgba(255,255,255,0.4); }
+.song-table .song-actions { display:flex; gap:4px; justify-content:flex-end; }
+.song-table .song-actions button { background:transparent; border:none; color:rgba(255,255,255,0.15); cursor:pointer; padding:3px 8px; border-radius:6px; transition:all 0.2s; font-size:0.85rem; }
+.song-table .song-actions button:hover { color:var(--neon-cyan); background:rgba(0,240,255,0.04); }
+.song-table .song-actions button.del:hover { color:var(--neon-pink); background:rgba(255,45,149,0.04); }
+.song-table .uploader-tag { font-size:0.6rem; color:rgba(255,255,255,0.12); background:rgba(255,255,255,0.02); padding:0.1rem 0.6rem; border-radius:10px; letter-spacing:0.5px; }
+
+/* UPLOAD */
+.upload-area { display:grid; grid-template-columns:1fr 1fr; gap:1.5rem; }
+@media (max-width:760px){ .upload-area { grid-template-columns:1fr; } }
+.upload-box { background:var(--panel-bg); border:1px solid rgba(0,240,255,0.04); border-radius:14px; padding:1.8rem; backdrop-filter:blur(8px); min-height:200px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; transition:all 0.3s; border-style:dashed; border-color:rgba(0,240,255,0.06); }
+.upload-box.dragover { border-color:var(--neon-cyan); background:rgba(0,240,255,0.02); }
+.upload-box i { font-size:2.5rem; color:rgba(255,255,255,0.05); margin-bottom:0.6rem; }
+.upload-box .title { font-weight:700; font-size:1rem; color:rgba(255,255,255,0.5); }
+.upload-box .sub { font-size:0.75rem; color:rgba(255,255,255,0.12); margin-top:0.1rem; }
+.upload-box .btn { margin-top:0.8rem; }
+.upload-box input[type="file"] { display:none; }
+.upload-progress { margin-top:0.8rem; width:100%; height:3px; background:rgba(255,255,255,0.04); border-radius:10px; overflow:hidden; }
+.upload-progress .bar { height:100%; width:0%; background:linear-gradient(90deg,var(--neon-pink),var(--neon-cyan)); border-radius:10px; transition:width 0.3s; }
+.upload-status { font-size:0.75rem; color:rgba(255,255,255,0.15); margin-top:0.3rem; min-height:1.2rem; }
+
+/* PLAYER */
+.player-bar { flex-shrink:0; background:rgba(11,10,26,0.94); backdrop-filter:blur(16px); border-top:1px solid rgba(0,240,255,0.04); padding:0.6rem 1.5rem; display:flex; align-items:center; gap:1.2rem; flex-wrap:wrap; z-index:10; min-height:68px; }
+.player-bar .now-playing { display:flex; align-items:center; gap:0.8rem; min-width:150px; }
+.player-bar .now-playing .art { width:40px; height:40px; border-radius:8px; background:linear-gradient(135deg,var(--neon-purple),var(--neon-pink)); display:flex; align-items:center; justify-content:center; font-size:1.1rem; color:#fff; box-shadow:0 0 30px rgba(255,45,149,0.08); flex-shrink:0; }
+.player-bar .now-playing .info .track { font-weight:700; font-size:0.85rem; color:#fff; }
+.player-bar .now-playing .info .artist { font-size:0.7rem; color:rgba(255,255,255,0.2); }
+.player-bar .controls { display:flex; align-items:center; gap:0.4rem; flex:1; justify-content:center; }
+.player-bar .controls button { background:transparent; border:none; color:rgba(255,255,255,0.3); font-size:1rem; cursor:pointer; padding:4px 8px; border-radius:8px; transition:all 0.2s; }
+.player-bar .controls button:hover { color:#fff; background:rgba(255,255,255,0.03); }
+.player-bar .controls .play-btn { font-size:1.6rem; color:var(--neon-cyan); text-shadow:0 0 30px rgba(0,240,255,0.08); }
+.player-bar .controls .play-btn:hover { transform:scale(1.04); }
+.player-bar .progress-wrap { flex:2; min-width:100px; display:flex; align-items:center; gap:0.6rem; }
+.player-bar .progress-wrap .time { font-size:0.6rem; color:rgba(255,255,255,0.15); font-family:var(--font-display); min-width:32px; }
+.player-bar .progress-wrap .track-progress { flex:1; height:3px; background:rgba(255,255,255,0.04); border-radius:10px; cursor:pointer; position:relative; }
+.player-bar .progress-wrap .track-progress .fill { height:100%; width:0%; background:linear-gradient(90deg,var(--neon-pink),var(--neon-cyan)); border-radius:10px; box-shadow:0 0 20px rgba(0,240,255,0.06); transition:width 0.05s linear; }
+.vu-meter { display:flex; align-items:center; gap:2px; height:24px; margin-left:0.3rem; }
+.vu-meter .bar { width:3px; height:6px; background:rgba(0,240,255,0.04); border-radius:2px; transition:height 0.06s ease; }
+.vu-meter .bar.active { background:var(--neon-cyan); box-shadow:0 0 8px var(--neon-cyan); }
+.vu-meter .bar.active.hot { background:var(--neon-pink); box-shadow:0 0 8px var(--neon-pink); }
+
+/* MODAL */
+.modal-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.7); backdrop-filter:blur(8px); z-index:100; align-items:center; justify-content:center; padding:2rem; }
+.modal-overlay.active { display:flex; }
+.modal-box { background:var(--panel-bg); border:1px solid rgba(0,240,255,0.06); border-radius:18px; padding:2rem 2.2rem; max-width:600px; width:100%; max-height:80vh; overflow-y:auto; box-shadow:var(--shadow-neon); animation:fadeSlide 0.25s ease; }
+.modal-box .modal-title { font-family:var(--font-display); font-size:1.1rem; font-weight:700; color:#fff; margin-bottom:1rem; display:flex; align-items:center; gap:8px; }
+.modal-box .modal-title i { color:var(--neon-purple); }
+.modal-box .close-modal { margin-left:auto; background:transparent; border:none; color:rgba(255,255,255,0.15); font-size:1.2rem; cursor:pointer; padding:0 8px; }
+.modal-box .close-modal:hover { color:#fff; }
+.modal-box .modal-body { margin-top:0.3rem; }
+.modal-box .modal-body .pl-song { display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid rgba(255,255,255,0.02); }
+.modal-box .modal-body .pl-song .name { font-weight:500; font-size:0.9rem; }
+.modal-box .modal-body .pl-song .artist { color:rgba(255,255,255,0.25); font-size:0.75rem; }
+.modal-box .modal-body .pl-song .remove-btn { background:transparent; border:none; color:rgba(255,45,149,0.2); cursor:pointer; font-size:0.85rem; padding:3px 8px; border-radius:6px; transition:all 0.2s; }
+.modal-box .modal-body .pl-song .remove-btn:hover { color:var(--neon-pink); background:rgba(255,45,149,0.04); }
+.modal-box .modal-body .add-song-row { display:flex; gap:0.6rem; margin-top:1rem; }
+.modal-box .modal-body .add-song-row select { flex:1; padding:0.5rem 1rem; background:rgba(0,0,0,0.4); border:1px solid rgba(0,240,255,0.06); border-radius:10px; color:#fff; font-family:var(--font-body); outline:none; }
+.modal-box .modal-body .add-song-row select:focus { border-color:rgba(0,240,255,0.12); }
+.modal-box .modal-body .share-row { display:flex; gap:0.6rem; margin-top:0.8rem; align-items:center; }
+.modal-box .modal-body .share-row input { flex:1; padding:0.5rem 1rem; background:rgba(0,0,0,0.4); border:1px solid rgba(0,240,255,0.06); border-radius:10px; color:#fff; font-family:var(--font-body); outline:none; font-size:0.85rem; }
+.modal-box .modal-body .share-row input:focus { border-color:rgba(0,240,255,0.12); }
+.modal-box .modal-body .shared-with { display:flex; flex-wrap:wrap; gap:0.4rem; margin-top:0.5rem; }
+.modal-box .modal-body .shared-with .pill { background:rgba(0,240,255,0.04); border:1px solid rgba(0,240,255,0.06); border-radius:20px; padding:0.1rem 0.8rem; font-size:0.7rem; color:rgba(255,255,255,0.3); display:inline-flex; align-items:center; gap:6px; }
+.modal-box .modal-body .shared-with .pill i { color:var(--neon-pink); cursor:pointer; font-size:0.6rem; }
+
+/* MESSAGES */
+.msg-list { display:flex; flex-direction:column; gap:0.6rem; max-height:calc(100vh - 480px); overflow-y:auto; }
+.msg-item { background:var(--panel-bg); border:1px solid rgba(0,240,255,0.03); border-radius:12px; padding:0.8rem 1.2rem; transition:all 0.2s; }
+.msg-item:hover { border-color:rgba(0,240,255,0.06); }
+.msg-item .msg-header { display:flex; justify-content:space-between; font-size:0.75rem; color:rgba(255,255,255,0.2); }
+.msg-item .msg-header .from { color:var(--neon-cyan); font-weight:600; }
+.msg-item .msg-body { margin-top:0.2rem; font-size:0.9rem; color:rgba(255,255,255,0.6); }
+.msg-item .msg-body .preview { color:rgba(255,255,255,0.2); font-size:0.8rem; }
+.msg-item.unread { border-left:2px solid var(--neon-cyan); }
+.msg-compose { background:var(--panel-bg); border:1px solid rgba(0,240,255,0.04); border-radius:14px; padding:1.2rem 1.5rem; margin-bottom:1.2rem; }
+.msg-compose .row { display:flex; gap:0.6rem; flex-wrap:wrap; margin-bottom:0.6rem; }
+.msg-compose .row input, .msg-compose .row textarea { flex:1; padding:0.5rem 1rem; background:rgba(0,0,0,0.4); border:1px solid rgba(0,240,255,0.04); border-radius:10px; color:#fff; font-family:var(--font-body); outline:none; font-size:0.85rem; min-width:120px; }
+.msg-compose .row textarea { min-height:60px; resize:vertical; }
+.msg-compose .row input:focus, .msg-compose .row textarea:focus { border-color:rgba(0,240,255,0.1); }
+
+/* USERS */
+.user-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:0.8rem; max-height:calc(100vh - 350px); overflow-y:auto; }
+.user-card { background:var(--panel-bg); border:1px solid rgba(0,240,255,0.03); border-radius:12px; padding:1rem 1.2rem; text-align:center; transition:all 0.25s; }
+.user-card:hover { border-color:rgba(0,240,255,0.06); }
+.user-card .avatar { font-size:2rem; color:rgba(255,255,255,0.05); margin-bottom:0.2rem; }
+.user-card .uname { font-weight:600; font-size:0.9rem; color:#fff; }
+.user-card .joined { font-size:0.6rem; color:rgba(255,255,255,0.1); letter-spacing:1px; }
+.user-card .actions { margin-top:0.5rem; display:flex; gap:0.3rem; justify-content:center; flex-wrap:wrap; }
+
+/* RESPONSIVE */
+@media (max-width:700px) {
+  .topbar { padding:0.4rem 0.8rem; gap:0.4rem; }
+  .topbar .brand { font-size:0.9rem; }
+  .topbar .search-wrap { max-width:100%; min-width:80px; order:10; flex-basis:100%; }
+  .topbar .right-group .username { display:none; }
+  .nav-tabs { padding:0 0.5rem; gap:0; }
+  .nav-tabs .tab { padding:0.4rem 0.8rem; font-size:0.65rem; letter-spacing:1px; }
+  .nav-tabs .tab i { margin-right:3px; }
+  .content-area { padding:0.8rem; }
+  .login-box { padding:2rem 1.5rem; }
+  .login-box .logo { font-size:2rem; }
+  .player-bar { padding:0.4rem 0.8rem; gap:0.5rem; }
+  .player-bar .now-playing { min-width:100px; }
+  .player-bar .now-playing .art { width:32px; height:32px; font-size:0.8rem; }
+  .player-bar .now-playing .info .track { font-size:0.75rem; }
+  .player-bar .controls .play-btn { font-size:1.2rem; }
+  .dash-grid { grid-template-columns:1fr 1fr; gap:0.6rem; }
+  .stat-card { padding:0.8rem 1rem; }
+  .stat-card .num { font-size:1.5rem; }
+  .playlist-grid { grid-template-columns:1fr 1fr; }
+  .upload-area { grid-template-columns:1fr; }
+  .vu-meter { display:none; }
+  .random-params { flex-direction:column; align-items:stretch; }
+  .random-params .btn { margin-left:0; }
+  .modal-box { padding:1.2rem 1rem; margin:1rem; }
+  .song-table th, .song-table td { padding:0.4rem 0.6rem; font-size:0.7rem; }
+  .song-table .song-actions button { padding:2px 4px; font-size:0.7rem; }
+  .msg-compose .row { flex-direction:column; }
+  .user-grid { grid-template-columns:1fr 1fr; }
+}
+@media (max-width:450px) {
+  .dash-grid { grid-template-columns:1fr; }
+  .playlist-grid { grid-template-columns:1fr; }
+  .user-grid { grid-template-columns:1fr; }
+}
+.text-cyber { color:var(--neon-cyan); }
+.text-pink { color:var(--neon-pink); }
+.text-muted { color:rgba(255,255,255,0.15); }
+.mt-1 { margin-top:0.8rem; }
+.mb-1 { margin-bottom:0.8rem; }
+.flex-between { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem; }

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zerric's Node Apps Playground</title>
+  <meta name="description" content="Zerric's Node Apps Playground — five little apps in one sandbox: retroWave, 8Trax, drop-your-app, trackStars and dualCore." />
+  <style>
+    :root {
+      --bg: #0b0f17; --panel: #121826; --border: #232c40; --text: #e6ecf7;
+      --muted: #8b97ad; --cyan: #22d3ee; --magenta: #e879f9; --lime: #a3e635; --amber: #fbbf24;
+      --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: radial-gradient(1000px 500px at 80% -10%, #1a2340 0%, var(--bg) 60%); color: var(--text); min-height: 100vh; }
+    .wrap { max-width: 1020px; margin: 0 auto; padding: 0 22px; }
+
+    header { padding: 64px 0 30px; text-align: center; }
+    .logo { font-size: 46px; }
+    h1 { font-size: 36px; margin: 10px 0 8px; letter-spacing: -0.02em; }
+    h1 .neon { color: var(--cyan); text-shadow: 0 0 18px rgba(34,211,238,0.55); }
+    .tagline { color: var(--muted); font-size: 17px; margin: 0 0 26px; }
+    .pill { display: inline-block; font-family: var(--mono); font-size: 12px; color: var(--lime); border: 1px solid rgba(163,230,53,0.4); padding: 4px 12px; border-radius: 999px; }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; padding: 20px 0 8px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 8px; transition: border-color .15s ease, transform .15s ease; text-decoration: none; color: inherit; cursor: pointer; }
+    .card:hover { border-color: var(--cyan); transform: translateY(-2px); }
+    .card:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    .card .top { display: flex; align-items: center; gap: 10px; }
+    .card .ico { font-size: 26px; }
+    .card h2 { margin: 0; font-size: 18px; color: var(--text); }
+    .card .path { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .card p { margin: 0; color: var(--muted); font-size: 14px; flex: 1; }
+    .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tag { font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 6px; background: #1a2336; color: var(--cyan); border: 1px solid #24304a; }
+    .tag.pink { color: var(--magenta); }
+    .tag.green { color: var(--lime); }
+    .tag.amber { color: var(--amber); }
+    .card .view { font-size: 13px; font-weight: 600; color: var(--cyan); margin-top: 4px; }
+    .card:hover .view { text-decoration: underline; }
+
+    section.howto { margin: 34px 0; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 22px 24px; }
+    section.howto h2 { margin: 0 0 12px; font-size: 18px; }
+    pre { background: #0a0f1a; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; overflow-x: auto; font-family: var(--mono); font-size: 13px; line-height: 1.6; color: var(--lime); margin: 0; }
+    pre .c { color: var(--muted); }
+
+    footer { padding: 30px 0 46px; text-align: center; color: var(--muted); font-size: 13px; }
+    footer a { color: var(--cyan); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+    @media (max-width: 640px) { h1 { font-size: 28px; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="logo">🧪</div>
+      <h1>Zerric's <span class="neon">Node Apps</span> Playground</h1>
+      <p class="tagline">Five little apps, one sandbox. Built with Express, Socket.IO, SQLite and a lot of coffee.</p>
+      <span class="pill">node · express · websockets · sqlite · uploads</span>
+    </header>
+
+    <div class="grid">
+      <a class="card" href="/retroWave/" target="_blank" rel="noopener">
+        <div class="top"><span class="ico">🎧</span><h2>retroWave</h2></div>
+        <div class="path">/retroWave</div>
+        <p>Local music server with sharing, messaging, and playlists — your own vibe, hosted on your machine.</p>
+        <div class="tags"><span class="tag">express</span><span class="tag pink">sessions</span><span class="tag green">uploads</span></div>
+        <span class="view">Open app ↗</span>
+      </a>
+
+      <a class="card" href="/8trax/" target="_blank" rel="noopener">
+        <div class="top"><span class="ico">🎛️</span><h2>8Trax</h2></div>
+        <div class="path">/8trax</div>
+        <p>Mobile-friendly DAW collaboration studio — build tracks with friends in real time.</p>
+        <div class="tags"><span class="tag">express</span><span class="tag pink">socket.io</span><span class="tag">jwt</span><span class="tag green">uploads</span></div>
+        <span class="view">Open app ↗</span>
+      </a>
+
+      <a class="card" href="/drop-your-app/" target="_blank" rel="noopener">
+        <div class="top"><span class="ico">📦</span><h2>drop-your-app</h2></div>
+        <div class="path">/drop-your-app</div>
+        <p>Funky-fresh app sharing social community — drop your creation, find your people.</p>
+        <div class="tags"><span class="tag">express</span><span class="tag amber">sqlite</span><span class="tag pink">sessions</span></div>
+        <span class="view">Open app ↗</span>
+      </a>
+
+      <a class="card" href="/trackStars/" target="_blank" rel="noopener">
+        <div class="top"><span class="ico">⭐</span><h2>trackStars</h2></div>
+        <div class="path">/trackStars</div>
+        <p>Collaborative DAW social platform — make music, share it, follow the stars.</p>
+        <div class="tags"><span class="tag">express</span><span class="tag pink">socket.io</span><span class="tag">jwt</span><span class="tag green">uploads</span></div>
+        <span class="view">Open app ↗</span>
+      </a>
+
+      <a class="card" href="/dualCore/" target="_blank" rel="noopener">
+        <div class="top"><span class="ico">💼</span><h2>dualCore</h2></div>
+        <div class="path">/dualCore</div>
+        <p>Work Hard · Play Harder — a realtor + creative hub for listings, projects and everything between.</p>
+        <div class="tags"><span class="tag">express</span><span class="tag amber">sqlite</span><span class="tag">jwt</span><span class="tag green">uploads</span></div>
+        <span class="view">Open app ↗</span>
+      </a>
+    </div>
+
+    <section class="howto">
+      <h2>Run it locally</h2>
+      <pre><span class="c"># clone &amp; install</span>
+git clone https://github.com/zaxbatch/playground.git
+cd playground &amp;&amp; npm install &amp;&amp; npm run install:all
+
+<span class="c"># one server, one port — every app lives at its own subfolder</span>
+npm start        <span class="c"># → http://localhost:5000</span>
+<span class="c"># /retroWave · /8trax · /drop-your-app · /trackStars · /dualCore</span></pre>
+    </section>
+
+    <footer>
+      <a href="https://github.com/zaxbatch/playground" target="_blank" rel="noopener">github.com/zaxbatch/playground</a> · Zerric's Node Apps Playground
+    </footer>
+  </div>
+</body>
+</html>

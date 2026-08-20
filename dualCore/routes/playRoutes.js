@@ -6,33 +6,11 @@ const multer = require('multer');
 const db = require('../config/database');
 const { authenticateToken } = require('../middleware/auth');
 
-// File upload configurations
-const musicStorage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, path.join(__dirname, '../media/music'));
-  },
-  filename: (req, file, cb) => {
-    cb(null, Date.now() + '-' + file.originalname);
-  }
-});
-
-const ebookStorage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, path.join(__dirname, '../media/ebooks'));
-  },
-  filename: (req, file, cb) => {
-    cb(null, Date.now() + '-' + file.originalname);
-  }
-});
-
-const appStorage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, path.join(__dirname, '../media/webapps'));
-  },
-  filename: (req, file, cb) => {
-    cb(null, Date.now() + '-' + file.originalname);
-  }
-});
+// File upload configurations (Cloudinary-backed)
+const { cloudinaryStorage, isUrl } = require('../../lib/cloudinary-upload');
+const musicStorage = cloudinaryStorage({ folder: 'dualcore/music' });
+const ebookStorage = cloudinaryStorage({ folder: 'dualcore/ebooks' });
+const appStorage = cloudinaryStorage({ folder: 'dualcore/webapps' });
 
 const uploadMusic = multer({ storage: musicStorage });
 const uploadEbook = multer({ storage: ebookStorage });
@@ -40,6 +18,9 @@ const uploadApp = multer({ storage: appStorage });
 
 // Helper function to check if file exists and get info
 function getFileInfo(filename, type) {
+  if (isUrl(filename)) {
+    return { exists: true, size: 0, modified: null, url: filename };
+  }
   let filePath;
   if (type === 'music') {
     filePath = path.join(__dirname, '../media/music', filename);
@@ -69,7 +50,7 @@ router.post('/music/upload', authenticateToken, uploadMusic.single('track'), asy
   try {
     const result = await db.runAsync(
       'INSERT INTO music_tracks (user_id, title, artist, filename, file_path) VALUES (?, ?, ?, ?, ?)',
-      req.user.id, title, artist, req.file.filename, '/music/' + req.file.filename
+      req.user.id, title, artist, req.file.filename, req.file.filename
     );
     res.json({ id: result.lastID, message: 'Track uploaded!' });
   } catch (err) {
@@ -109,8 +90,10 @@ router.delete('/music/:id', authenticateToken, async (req, res) => {
       req.params.id, req.user.id
     );
     if (!track) return res.status(404).json({ error: 'Track not found' });
-    const filePath = path.join(__dirname, '../media/music', track.filename);
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    if (!isUrl(track.filename)) {
+      const filePath = path.join(__dirname, '../media/music', track.filename);
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    }
     await db.runAsync('DELETE FROM music_tracks WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
     res.json({ message: 'Track deleted!' });
   } catch (err) {
@@ -124,7 +107,7 @@ router.post('/ebooks/upload', authenticateToken, uploadEbook.single('ebook'), as
   try {
     const result = await db.runAsync(
       'INSERT INTO ebooks (user_id, title, author, filename, file_path) VALUES (?, ?, ?, ?, ?)',
-      req.user.id, title, author, req.file.filename, '/ebooks/' + req.file.filename
+      req.user.id, title, author, req.file.filename, req.file.filename
     );
     res.json({ id: result.lastID, message: 'Ebook added!' });
   } catch (err) {
@@ -164,8 +147,10 @@ router.delete('/ebooks/:id', authenticateToken, async (req, res) => {
       req.params.id, req.user.id
     );
     if (!ebook) return res.status(404).json({ error: 'Ebook not found' });
-    const filePath = path.join(__dirname, '../media/ebooks', ebook.filename);
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    if (!isUrl(ebook.filename)) {
+      const filePath = path.join(__dirname, '../media/ebooks', ebook.filename);
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    }
     await db.runAsync('DELETE FROM ebooks WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
     res.json({ message: 'Ebook deleted!' });
   } catch (err) {
@@ -179,7 +164,7 @@ router.post('/apps/upload', authenticateToken, uploadApp.single('app'), async (r
   try {
     const result = await db.runAsync(
       'INSERT INTO web_apps (user_id, name, description, filename, file_path) VALUES (?, ?, ?, ?, ?)',
-      req.user.id, name, description || '', req.file.filename, '/webapps/' + req.file.filename
+      req.user.id, name, description || '', req.file.filename, req.file.filename
     );
     res.json({ id: result.lastID, message: 'App uploaded!' });
   } catch (err) {
@@ -219,8 +204,10 @@ router.delete('/apps/:id', authenticateToken, async (req, res) => {
       req.params.id, req.user.id
     );
     if (!app) return res.status(404).json({ error: 'App not found' });
-    const filePath = path.join(__dirname, '../media/webapps', app.filename);
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    if (!isUrl(app.filename)) {
+      const filePath = path.join(__dirname, '../media/webapps', app.filename);
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    }
     await db.runAsync('DELETE FROM web_apps WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
     res.json({ message: 'App deleted!' });
   } catch (err) {

@@ -3,7 +3,11 @@ const sqlite3 = require('sqlite3').verbose();
 const path = require('path');
 const { promisify } = require('util');
 
-const dbPath = path.join(__dirname, '../dualcore.db');
+// sqlite3 opens the file natively (bypasses Node's fs), so on Netlify the
+// read-only bundle can't hold it — use the writable APP_DATA_ROOT when set.
+const dbPath = process.env.APP_DATA_ROOT
+  ? path.join(process.env.APP_DATA_ROOT, 'dualCore', 'dualcore.db')
+  : path.join(__dirname, '../dualcore.db');
 const db = new sqlite3.Database(dbPath, (err) => {
   if (err) {
     console.error('❌ Database connection error:', err.message);
@@ -12,8 +16,14 @@ const db = new sqlite3.Database(dbPath, (err) => {
   }
 });
 
-// Promisify the core methods
-db.runAsync = promisify(db.run.bind(db));
+// Promisify the core methods. runAsync resolves the sqlite3 Statement (so
+// callers can read result.lastID) — plain promisify would resolve undefined.
+db.runAsync = (sql, ...params) => new Promise((resolve, reject) => {
+  db.run(sql, ...params, function (err) {
+    if (err) reject(err);
+    else resolve(this);
+  });
+});
 db.getAsync = promisify(db.get.bind(db));
 db.allAsync = promisify(db.all.bind(db));
 db.execAsync = promisify(db.exec.bind(db));

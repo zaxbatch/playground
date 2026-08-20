@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=yes">
+  <meta name="theme-color" content="#667eea">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>8Trax - Professional DAW Studio</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <!-- Mobile Navigation Bar -->
+  <nav class="mobile-nav" id="mobileNav">
+    <button class="nav-item active" data-page="feed">
+      <span class="nav-icon">📱</span>
+      <span class="nav-label">Feed</span>
+    </button>
+    <button class="nav-item" data-page="discover">
+      <span class="nav-icon">🔍</span>
+      <span class="nav-label">Discover</span>
+    </button>
+    <button class="nav-item" data-page="trending">
+      <span class="nav-icon">🔥</span>
+      <span class="nav-label">Trending</span>
+    </button>
+    <button class="nav-item" data-page="leaderboard">
+      <span class="nav-icon">🏆</span>
+      <span class="nav-label">Top</span>
+    </button>
+    <button class="nav-item" data-page="studio">
+      <span class="nav-icon">🎙️</span>
+      <span class="nav-label">Studio</span>
+    </button>
+    <button class="nav-item" data-page="library">
+      <span class="nav-icon">📚</span>
+      <span class="nav-label">Library</span>
+    </button>
+    <button class="nav-item" data-page="upload">
+      <span class="nav-icon">📤</span>
+      <span class="nav-label">Upload</span>
+    </button>
+    <button class="nav-item" data-page="profile">
+      <span class="nav-icon">👤</span>
+      <span class="nav-label">Profile</span>
+    </button>
+  </nav>
+
+  <div class="app-container">
+    <header class="app-header">
+      <div class="logo">
+        <span class="logo-icon">🎵</span>
+        <span class="logo-text">8Trax</span>
+      </div>
+      <div class="header-actions">
+        <button class="icon-btn" id="searchBtn">🔍</button>
+        <button class="icon-btn" id="messagesBtn">💬</button>
+        <div id="authSection" class="auth-section"></div>
+      </div>
+    </header>
+
+    <div id="welcomeBanner" class="welcome-banner" style="display: none;">
+      <div class="welcome-content">
+        <h3>Welcome to 8Trax!</h3>
+        <p>Join the community to record, share, and collaborate</p>
+        <div class="welcome-buttons">
+          <button onclick="showLoginModal()" class="btn-primary">Login</button>
+          <button onclick="showRegisterModal()" class="btn-secondary">Sign Up</button>
+        </div>
+      </div>
+    </div>
+
+    <main class="main-content">
+      <!-- Feed Page -->
+      <div id="feedPage" class="page active">
+        <div id="feedContent" class="feed-container"></div>
+      </div>
+
+      <!-- Discover Page -->
+      <div id="discoverPage" class="page">
+        <div class="page-header">
+          <h2>Discover</h2>
+          <p class="page-subtitle">Find new beats and artists</p>
+        </div>
+        <div class="filters">
+          <select id="discoverGenre" class="filter-select">
+            <option value="all">All Genres</option>
+            <option value="Hip Hop">Hip Hop</option>
+            <option value="R&B">R&B</option>
+            <option value="Pop">Pop</option>
+            <option value="Rock">Rock</option>
+            <option value="Electronic">Electronic</option>
+            <option value="Jazz">Jazz</option>
+          </select>
+          <select id="discoverSort" class="filter-select">
+            <option value="newest">Newest</option>
+            <option value="popular">Popular</option>
+          </select>
+        </div>
+        <div id="discoverContent" class="beats-grid"></div>
+      </div>
+
+      <!-- Trending Page -->
+      <div id="trendingPage" class="page">
+        <div class="page-header">
+          <h2>Trending</h2>
+          <p class="page-subtitle">Hottest beats right now</p>
+        </div>
+        <div id="trendingContent" class="feed-container"></div>
+      </div>
+
+      <!-- Leaderboard Page -->
+      <div id="leaderboardPage" class="page">
+        <div class="page-header">
+          <h2>Leaderboard</h2>
+          <p class="page-subtitle">Top creators</p>
+        </div>
+        <div id="leaderboardContent" class="leaderboard-container"></div>
+      </div>
+
+      <!-- Studio Page -->
+      <div id="studioPage" class="page">
+        <div class="page-header">
+          <h2>8-Track Studio</h2>
+          <p class="page-subtitle">Professional multi-track recording</p>
+        </div>
+        <div id="studioContent">
+          <div class="studio-selector">
+            <h3>Select a Beat to Record On</h3>
+            <div id="beatSelector" class="beats-grid"></div>
+          </div>
+          <div id="multiTrackStudio" class="multi-track-studio" style="display: none;">
+            <!-- Transport Controls -->
+            <div class="transport-controls">
+              <button id="playBtn" class="btn-primary" onclick="playAllTracks()">▶️ Play</button>
+              <button id="stopBtn" class="btn-secondary" onclick="stopAllTracks()">⏹️ Stop</button>
+              <button id="recordBtn" class="btn-danger" onclick="prepareRecording()">🔴 Record</button>
+              <div id="recordingTimerDisplay" class="timer-display">Ready</div>
+            </div>
+            
+            <!-- Metronome Controls -->
+            <div class="metronome-controls">
+              <label class="toggle-switch">
+                <input type="checkbox" id="metronomeToggle" onchange="toggleMetronome()">
+                <span class="toggle-slider"></span>
+                <span class="toggle-label">Metronome</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="countInToggle" onchange="toggleCountIn()" checked>
+                <span class="toggle-slider"></span>
+                <span class="toggle-label">Count In (4 beats)</span>
+              </label>
+              <div class="bpm-control">
+                <label>BPM:</label>
+                <input type="number" id="metronomeBPM" value="120" min="40" max="240" step="1" onchange="updateMetronomeBPM()">
+              </div>
+            </div>
+
+            <!-- Count In Display -->
+            <div id="countInDisplay" class="count-in-display" style="display: none;">
+              <div class="count-in-number">4</div>
+              <div class="count-in-text">Get Ready...</div>
+            </div>
+
+            <!-- Studio Action Buttons -->
+            <div class="studio-action-buttons">
+              <button class="btn-secondary" onclick="forkCurrentMix()">🍴 Fork This Mix</button>
+              <button class="btn-primary" onclick="downloadMixdown()">💾 Download Mixdown</button>
+            </div>
+
+            <!-- Tracks Container -->
+            <div id="trackContainer" class="track-container"></div>
+
+            <button class="btn-secondary" style="margin-top: 16px; width: 100%;" onclick="closeStudio()">Back to Beats</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Library Page -->
+      <div id="libraryPage" class="page">
+        <div class="page-header">
+          <h2>My Library</h2>
+          <p class="page-subtitle">Saved beats and recordings</p>
+        </div>
+        <div class="library-tabs">
+          <button class="lib-tab active" data-lib="saved">Saved Beats</button>
+          <button class="lib-tab" data-lib="my-beats">My Beats</button>
+          <button class="lib-tab" data-lib="my-recordings">My Recordings</button>
+          <button class="lib-tab" data-lib="my-forks">My Forks</button>
+        </div>
+        <div id="libraryContent" class="beats-grid"></div>
+      </div>
+
+      <!-- Upload Page -->
+      <div id="uploadPage" class="page">
+        <div class="page-header">
+          <h2>Upload Beat</h2>
+          <p class="page-subtitle">Share your production</p>
+        </div>
+        <div class="upload-form">
+          <div class="form-group">
+            <label>Title</label>
+            <input type="text" id="beatTitle" placeholder="Beat title">
+          </div>
+          <div class="form-group">
+            <label>Genre</label>
+            <select id="beatGenre">
+              <option value="Hip Hop">Hip Hop</option>
+              <option value="R&B">R&B</option>
+              <option value="Pop">Pop</option>
+              <option value="Rock">Rock</option>
+              <option value="Electronic">Electronic</option>
+              <option value="Jazz">Jazz</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>BPM</label>
+            <input type="number" id="beatBpm" placeholder="120">
+          </div>
+          <div class="form-group">
+            <label>Tags</label>
+            <input type="text" id="beatTags" placeholder="chill, trap, melodic">
+          </div>
+          <div class="form-group">
+            <label>Description</label>
+            <textarea id="beatDescription" rows="3" placeholder="Describe your beat..."></textarea>
+          </div>
+          <div class="form-group">
+            <label>Audio File</label>
+            <input type="file" id="beatFile" accept="audio/*">
+          </div>
+          <button onclick="uploadBeat()" class="btn-primary btn-block">Upload Beat</button>
+        </div>
+      </div>
+
+      <!-- Profile Page -->
+      <div id="profilePage" class="page">
+        <div id="profileContent"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Enhanced Login Modal -->
+  <div id="loginModal" class="modal">
+    <div class="modal-content modal-auth">
+      <div class="auth-modal-header">
+        <div class="auth-logo">🎵</div>
+        <h2>Welcome Back</h2>
+        <p>Sign in to continue making music</p>
+        <button class="modal-close" onclick="closeModal('loginModal')">&times;</button>
+      </div>
+      <form onsubmit="event.preventDefault(); login()">
+        <div class="auth-input-group">
+          <input type="email" id="loginEmail" placeholder="Email address" required autocomplete="email">
+        </div>
+        <div class="auth-input-group">
+          <input type="password" id="loginPassword" placeholder="Password" required autocomplete="current-password">
+        </div>
+        <button type="submit" class="btn-primary btn-block auth-submit">Sign In</button>
+        <div class="auth-footer">
+          <p>Don't have an account? <a href="#" onclick="closeModal('loginModal'); showRegisterModal(); return false;">Create account</a></p>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Enhanced Register Modal -->
+  <div id="registerModal" class="modal">
+    <div class="modal-content modal-auth">
+      <div class="auth-modal-header">
+        <div class="auth-logo">🎵</div>
+        <h2>Join 8Trax</h2>
+        <p>Start your musical journey today</p>
+        <button class="modal-close" onclick="closeModal('registerModal')">&times;</button>
+      </div>
+      <form onsubmit="event.preventDefault(); register()">
+        <div class="auth-input-group">
+          <input type="text" id="regUsername" placeholder="Username" required autocomplete="username">
+        </div>
+        <div class="auth-input-group">
+          <input type="email" id="regEmail" placeholder="Email address" required autocomplete="email">
+        </div>
+        <div class="auth-input-group">
+          <input type="text" id="regDisplayName" placeholder="Display Name (optional)">
+        </div>
+        <div class="auth-input-group">
+          <textarea id="regBio" placeholder="Tell us about yourself (optional)" rows="2"></textarea>
+        </div>
+        <div class="auth-input-group">
+          <input type="password" id="regPassword" placeholder="Password" required autocomplete="new-password">
+        </div>
+        <button type="submit" class="btn-primary btn-block auth-submit">Create Account</button>
+        <div class="auth-footer">
+          <p>Already have an account? <a href="#" onclick="closeModal('registerModal'); showLoginModal(); return false;">Sign in</a></p>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Beat Modal -->
+  <div id="beatModal" class="modal">
+    <div class="modal-content modal-large">
+      <div class="modal-header">
+        <h2>Beat Details</h2>
+        <button class="modal-close" onclick="closeModal('beatModal')">&times;</button>
+      </div>
+      <div id="beatDetail"></div>
+    </div>
+  </div>
+
+  <!-- Comment Modal -->
+  <div id="commentModal" class="modal">
+    <div class="modal-content modal-medium">
+      <div class="modal-header">
+        <h3>Comments</h3>
+        <button class="modal-close" onclick="closeModal('commentModal')">&times;</button>
+      </div>
+      <div id="commentsList" class="comments-list"></div>
+      <div class="comment-input">
+        <input type="text" id="commentInput" placeholder="Add a comment...">
+        <button onclick="addComment()" class="btn-primary">Post</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FX Modal -->
+  <div id="fxModal" class="modal">
+    <div class="modal-content modal-small">
+      <div class="modal-header">
+        <h3>Track Effects</h3>
+        <button class="modal-close" onclick="closeModal('fxModal')">&times;</button>
+      </div>
+      <div class="fx-controls">
+        <div class="fx-item">
+          <label>Reverb</label>
+          <input type="range" id="reverbAmount" min="0" max="100" value="0">
+          <input type="checkbox" id="reverbToggle">
+        </div>
+        <div class="fx-item">
+          <label>Delay</label>
+          <input type="range" id="delayAmount" min="0" max="100" value="0">
+          <input type="checkbox" id="delayToggle">
+        </div>
+        <button onclick="applyFX()" class="btn-primary">Apply Effects</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Messages Modal -->
+  <div id="messagesModal" class="modal">
+    <div class="modal-content modal-medium">
+      <div class="modal-header">
+        <h3>Messages</h3>
+        <button class="modal-close" onclick="closeModal('messagesModal')">&times;</button>
+      </div>
+      <div class="chat-search">
+        <input type="text" id="chatUserSearch" placeholder="Search for users to chat with...">
+        <div id="chatSearchResults" class="chat-search-results"></div>
+      </div>
+      <div id="conversationsList" class="conversations-list"></div>
+      <div id="chatArea" class="chat-area" style="display: none;">
+        <div class="chat-header" id="chatHeader"></div>
+        <div id="chatMessages" class="chat-messages"></div>
+        <div class="chat-input">
+          <input type="text" id="messageInput" placeholder="Type a message...">
+          <button onclick="sendMessage()" class="btn-primary">Send</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Search Modal -->
+  <div id="searchModal" class="modal">
+    <div class="modal-content modal-medium">
+      <div class="modal-header">
+        <h3>Search</h3>
+        <button class="modal-close" onclick="closeModal('searchModal')">&times;</button>
+      </div>
+      <div class="search-container">
+        <input type="text" id="searchInput" class="search-input" placeholder="Search beats or users...">
+        <div id="searchResultsList" class="search-results-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.socket.io/4.6.1/socket.io.min.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

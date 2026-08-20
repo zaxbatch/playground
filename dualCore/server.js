@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ path: require('path').join(__dirname, '.env') });
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
@@ -17,7 +17,7 @@ const PORT = process.env.PORT || 5005;
 app.use(morgan('dev'));
 app.use(express.json());
 app.use(cors());
-app.use(express.static('public'));
+app.use(express.static(path.join(__dirname, 'public')));
 
 // Static media files
 app.use('/music', express.static(path.join(__dirname, 'media/music')));
@@ -46,13 +46,18 @@ for (let i = 0; i < folders.length; i++) {
 // Initialize database
 require('./config/database');
 
-// Start server
-app.listen(PORT, function() {
-  console.log('');
-  console.log('✨🚀 DUALCORE-DOMAIN v3.0 🚀✨');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('🌐 http://localhost:' + PORT);
-  console.log('📁 Structure: MVC Architecture');
-  console.log('💼 Work Hard | 🎸 Play Harder');
-  console.log('');
-});
+// Runs standalone when executed directly; exports the app so the unified
+// playground server can mount it at /dualCore on a single port.
+if (require.main === module) {
+  app.listen(PORT, function() {
+    console.log('');
+    console.log('✨🚀 DUALCORE-DOMAIN v3.0 🚀✨');
+    console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+    console.log('🌐 http://localhost:' + PORT);
+    console.log('📁 Structure: MVC Architecture');
+    console.log('💼 Work Hard | 🎸 Play Harder');
+    console.log('');
+  });
+}
+
+module.exports = app;

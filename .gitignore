@@ -1,0 +1,11 @@
+node_modules/
+.netlify/
+.npm/
+data/
+uploads/
+media/
+*.db
+*.db-journal
+*.db-wal
+.env
+site/

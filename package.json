@@ -4,7 +4,7 @@
   "description": "Zerric's Node Apps Playground - Consolidated",
   "private": true,
   "scripts": {
-    "start": "node server.js",
+    "start": "node render-server.js",
     "build:all": "npm run install:all",
     "install:all": "npm run install:retroWave && npm run install:8trax && npm run install:drop-your-app && npm run install:trackstars && npm run install:dualcore",
     "install:retroWave": "cd retroWave && npm install",
@@ -12,18 +12,26 @@
     "install:drop-your-app": "cd drop-your-app && npm install",
     "install:trackstars": "cd trackStars && npm install",
     "install:dualcore": "cd dualCore && npm install",
-    "dev": "concurrently \"npm run dev:retroWave\" \"npm run dev:8trax\" \"npm run dev:drop-your-app\" \"npm run dev:trackstars\" \"npm run dev:dualcore\"",
-    "dev:retroWave": "cd retroWave && npm run dev",
-    "dev:8trax": "cd 8trax && npm run dev",
-    "dev:drop-your-app": "cd drop-your-app && npm run dev",
-    "dev:trackstars": "cd trackStars && npm run dev",
-    "dev:dualcore": "cd dualCore && npm run dev"
+    "dev": "node --watch server.js"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
   },
   "dependencies": {
-    "express": "^4.18.2",
-    "http-proxy-middleware": "^2.0.6"
+    "express": "^4.22.1",
+    "express-session": "^1.17.3",
+    "multer": "^1.4.5-lts.1",
+    "bcrypt": "^5.1.1",
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.6",
+    "uuid": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "dotenv": "^16.6.1",
+    "socket.io": "^4.5.4",
+    "sqlite3": "^5.1.6",
+    "ejs": "^3.1.9",
+    "morgan": "^1.10.1",
+    "serverless-http": "^3.2.0",
+    "@netlify/blobs": "^8.1.0"
   }
 }
